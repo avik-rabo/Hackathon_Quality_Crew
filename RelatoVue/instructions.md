@@ -1,6 +1,6 @@
 # RelatoVue project instructions
 
-These are project-specific instructions for agents and contributors. They do not reproduce hidden global instructions.
+Use these project-specific instructions when reading or changing RelatoVue.
 
 ## Project goals and boundaries
 

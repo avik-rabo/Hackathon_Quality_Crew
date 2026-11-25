@@ -55,7 +55,7 @@ Local OS users able to edit the policy or server files are trusted administrator
 
 Extend the existing report assistant so a user can request a contextual custom dashboard in natural language, including adding/removing report sections or charts and changing fields, grouping, and aggregation. Render reports from a validated, declarative plan using the already-loaded data; do not execute model-generated code or SQL. Add a distinct raw-data dashboard as an in-app view, preserving the existing local server setup and the data-quality outcomes report.
 
-Add a sample outcomes input with rule results, population totals, and domain types such as customers and organizations. Add project-scoped agent instructions based on repository documentation and the user's project requirements; hidden global instructions are out of scope.
+Add a sample outcomes input with rule results, population totals, and domain types such as customers and organizations. Add project-scoped agent instructions based on repository documentation and the user's project requirements.
 
 **Compatibility and safeguards:** retain existing provider approval and server-side plan validation, keep raw records and database credentials local, preserve the current configuration and setup flow, and avoid database migrations. Update README and this change record to reflect delivered behavior only after implementation.
 
