@@ -55,10 +55,53 @@ def destination(connection):
 
 
 def validate_plan(plan, context):
-    if not isinstance(plan, dict) or set(plan) - {'action','measure','dimension','chart','period','months','status','lowest'}:
+    if not isinstance(plan, dict):
         raise ValueError('Unexpected plan fields')
-    if plan.get('action') not in {'explain','report','quality','comparePeriods','rank','unsupported'}:
+    action = plan.get('action')
+    if not isinstance(action, str) or action not in {
+            'explain','report','quality','comparePeriods','rank','customDashboard','clearDashboard','unsupported'}:
         raise ValueError('Invalid action')
+    if action == 'clearDashboard':
+        allowed = {'action'}
+    elif action == 'customDashboard':
+        allowed = {'action','title','widgets'}
+    else:
+        allowed = {'action','measure','dimension','chart','period','months','status','lowest'}
+    if set(plan) - allowed:
+        raise ValueError('Unexpected plan fields')
+    if action == 'customDashboard':
+        title = plan.get('title')
+        widgets = plan.get('widgets')
+        if not isinstance(title, str) or not title.strip() or len(title) > 100:
+            raise ValueError('Invalid dashboard title')
+        if not isinstance(widgets, list) or not 1 <= len(widgets) <= 6:
+            raise ValueError('Invalid dashboard widgets')
+        for widget in widgets:
+            if not isinstance(widget, dict) or set(widget) - {'title','measure','dimension','chart','aggregation'}:
+                raise ValueError('Unexpected widget fields')
+            widget_title = widget.get('title')
+            measure = widget.get('measure')
+            dimension = widget.get('dimension')
+            chart = widget.get('chart')
+            aggregation = widget.get('aggregation')
+            if not isinstance(widget_title, str) or not widget_title.strip() or len(widget_title) > 100:
+                raise ValueError('Invalid widget title')
+            if not isinstance(measure, str) or measure not in context.get('measures', []) + ['count']:
+                raise ValueError('Unavailable measure')
+            if dimension is not None and (not isinstance(dimension, str) or
+                    dimension not in context.get('dimensions', []) + context.get('dateFields', [])):
+                raise ValueError('Unavailable dimension')
+            if not isinstance(chart, str) or chart not in {'line','column','bar','donut','table'}:
+                raise ValueError('Invalid chart')
+            if not isinstance(aggregation, str) or aggregation not in {'sum','average','count'}:
+                raise ValueError('Invalid aggregation')
+            if measure == 'count' and aggregation != 'count':
+                raise ValueError('Count measure requires count aggregation')
+            if chart in {'bar','column','donut'} and dimension is None:
+                raise ValueError('Grouping required for chart')
+            if chart == 'line' and dimension not in context.get('dateFields', []):
+                raise ValueError('Date grouping required for line chart')
+        return plan
     for key, choices in {
         'measure': context.get('measures', []) + ['count'],
         'dimension': context.get('dimensions', []) + ['completeness','validity','accuracy','timeliness','consistency','uniqueness'],

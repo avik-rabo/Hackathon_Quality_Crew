@@ -24,7 +24,7 @@ const dataProfile = (() => {
     ['invalid','Invalid count',true,['invalid_count','invalid_record_count','invalid_records','invalid','invalids','failed_count','failed']],
     ['score','Reported score',false,['dq_score','data_quality_score','quality_score','rule_score','reported_score','score']],
     ['group','Population name',false,['population_name','filter_group','filter_logic','filter','segment','scope','population_filter','group']],
-    ['party','Population party type',false,['population_party_type','party_type']],
+    ['party','Data domain / party type',false,['population_party_type','party_type','data_domain_type','domain_type','data_domain']],
     ['date','Outcome date',false,['full_date','outcome_date','report_date','run_date','execution_date','result_date','snapshot_date','date']]
   ];
 

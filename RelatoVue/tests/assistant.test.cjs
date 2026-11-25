@@ -83,7 +83,7 @@ for(const item of cases) {
   assert.equal(evaluate('scopedRows().length'),216);
   byId('assistantQuestion').value='Which quality rules failed?';
   await byId('assistantForm').submit({preventDefault(){}});
-  assert.equal(evaluate('view'),'Dashboard');
+  assert.equal(evaluate('view'),'Raw data dashboard');
   assert.match(byId('assistantHistory').messages.at(-1).textContent,/rules with failures/);
   const year=new Date().getFullYear();
   evaluate("applyData({...demo,rows:demo.rows.map(row=>row.map((value,index)=>index===4?String(new Date().getFullYear())+value.slice(4):value))})");
@@ -105,19 +105,59 @@ for(const item of cases) {
   byId('assistantQuestion').value='Which account earned the most revenue in the quarter ending January this year?';
   await byId('assistantForm').submit({preventDefault(){}});
   assert.match(byId('assistantHistory').messages.at(-1).textContent,/couldn’t match/);
+  byId('assistantQuestion').value='Create a custom dashboard for Revenue by Region as a bar chart';
+  await byId('assistantForm').submit({preventDefault(){}});
+  assert.equal(evaluate('view'),'Custom report');
+  assert.match(byId('app').innerHTML,/Custom report/);
+  assert.equal(evaluate('customReport.widgets.length'),1);
+  assert.equal(evaluate('customReport.widgets[0].entries.length'),4);
   evaluate('copilotConfigured=true');
   ctx.fetch=async (url, options)=>{
     assert.equal(url,'/api/assistant/plan');
     const payload=JSON.parse(options.body);
     assert.equal(payload.rows,undefined);
     assert.equal(payload.groups,undefined);
-    return {ok:true,json:async()=>({action:'report',measure:'Revenue',dimension:'Region',chart:'bar'})};
+    assert.ok(payload.dateFields.includes('Closed date'));
+    if(/remove|add|hide all/i.test(payload.question)) {
+      assert.equal(payload.previous.action,'customDashboard');
+      assert.equal(payload.previous.widgets.length,/add/i.test(payload.question)?1:2);
+    }
+    const stage={title:'Revenue by Stage',measure:'Revenue',dimension:'Stage',chart:'table',aggregation:'average'};
+    const account={title:'Revenue by Account',measure:'Revenue',dimension:'Account',chart:'table',aggregation:'sum'};
+    const result=/remove/i.test(payload.question)?{action:'customDashboard',title:'Regional and stage summary',widgets:[stage]}:
+      /add/i.test(payload.question)?{action:'customDashboard',title:'Regional and stage summary',widgets:[stage,account]}:
+      /hide all/i.test(payload.question)?{action:'clearDashboard'}:
+      {action:'customDashboard',title:'Regional and stage summary',widgets:[
+        {title:'Revenue by Region',measure:'Revenue',dimension:'Region',chart:'bar',aggregation:'sum'},stage]};
+    return {ok:true,json:async()=>result};
   };
-  byId('assistantQuestion').value='Give me the regional picture';
+  byId('assistantQuestion').value='Build a custom dashboard with Revenue by Region and Revenue by Stage';
   await byId('assistantForm').submit({preventDefault(){}});
   assert.match(byId('assistantHistory').messages.at(-1).textContent,/Microsoft Copilot \+ report engine/);
-  assert.match(byId('dashboardPerformance').innerHTML,/Revenue by Region/);
+  assert.equal(evaluate('customReport.widgets.length'),2);
+  assert.match(byId('app').innerHTML,/Revenue by Region/);
+  assert.match(byId('app').innerHTML,/Revenue by Stage/);
+  assert.equal(evaluate("customReport.widgets[0].entries.find(item=>item.label==='North America').value"),
+    evaluate("dataset.rows.filter(row=>row[2]==='North America').reduce((sum,row)=>sum+Number(row[5]),0)"));
+  assert.equal(evaluate("customReport.widgets[1].entries.find(item=>item.label==='Won').value"),
+    evaluate("dataset.rows.filter(row=>row[3]==='Won').reduce((sum,row)=>sum+Number(row[5]),0)/dataset.rows.filter(row=>row[3]==='Won').length"));
   assert.equal(byId('assistantProvider').textContent,'Powered by Microsoft Copilot');
+  byId('custom-0-0').click();
+  assert.equal(evaluate('view'),'Explore records');
+  assert.ok(evaluate('matchingRows().length')>0);
+  evaluate("navigate('Custom report')");
+  byId('assistantQuestion').value='Remove the Region chart';
+  await byId('assistantForm').submit({preventDefault(){}});
+  assert.equal(evaluate('customReport.widgets.length'),1);
+  assert.match(byId('app').innerHTML,/Revenue by Stage/);
+  byId('assistantQuestion').value='Add a chart for Revenue by Account as a table';
+  await byId('assistantForm').submit({preventDefault(){}});
+  assert.equal(evaluate('customReport.widgets.length'),2);
+  assert.match(byId('app').innerHTML,/Revenue by Account/);
+  byId('assistantQuestion').value='Hide all charts';
+  await byId('assistantForm').submit({preventDefault(){}});
+  assert.equal(evaluate('customReport'),null);
+  assert.equal(evaluate('view'),'Raw data dashboard');
   evaluate("dataset=null;view='Start';render()");
   const send=async question=>{
     byId('assistantQuestion').value=question;
@@ -145,8 +185,9 @@ for(const item of cases) {
   assert.match(byId('app').innerHTML,/Open a data source/);
   assert.doesNotMatch(byId('app').innerHTML,/Apply goals|name="intent"/);
   byId('sampleSales').click();
-  assert.equal(evaluate('view'),'Dashboard');
+  assert.equal(evaluate('view'),'Raw data dashboard');
   assert.match(byId('app').innerHTML,/Dataset overview/);
+  assert.match(byId('nav').innerHTML,/Raw data dashboard/);
   assert.match(byId('dashboardPerformance').innerHTML,/Performance/);
   assert.match(byId('dashboardPerformance').innerHTML,/Revenue by Region/);
   assert.match(byId('dashboardProfile').innerHTML,/Field profile/);
@@ -158,7 +199,7 @@ for(const item of cases) {
   evaluate("navigate('Start')");
   ctx.databaseWizard={open(onLoad){return onLoad({name:'public.sales',source:'PostgreSQL',columns:['Region','Revenue'],rows:[['West',10],['East',20]]})}};
   await byId('databaseSetup').click();
-  assert.equal(evaluate('view'),'Dashboard');
+  assert.equal(evaluate('view'),'Raw data dashboard');
   assert.match(byId('dashboardPerformance').innerHTML,/Revenue by Region/);
 
   evaluate("activateWorkspace({goals:['comparison'],measure:'Revenue',dimension:'Stage',groupChart:'donut',profileKey:'Deal'})");
@@ -185,7 +226,7 @@ for(const item of cases) {
     ]
   }))`);
   assert.equal(evaluate('reportMode()'),'outcomes');
-  assert.equal(evaluate('view'),'Dashboard');
+  assert.equal(evaluate('view'),'Data quality dashboard');
   assert.doesNotMatch(byId('dashboardOutcomes').innerHTML,/Outcome column mapping/);
   assert.match(byId('outcomeCharts').innerHTML,/Failed rules by population.*Reported score distribution/);
   byId('outcome-breakdown').change({target:{value:'rule'}});
@@ -207,6 +248,20 @@ for(const item of cases) {
   assert.equal(evaluate('captureWorkspace({}).outcomeFields.party'),'population_party_type');
   assert.equal(evaluate("dataProfile.outcomeDate('31-11-2026')"),'');
   assert.equal(evaluate("dataProfile.outcomeDate('2026-11-19T00:00:00Z')"),'2026-11-19');
+
+  ctx.outcomeSample=fs.readFileSync(path.join(__dirname,'../samples/dq_rule_outcomes.csv'),'utf8');
+  evaluate("applyData({...parseFile(outcomeSample,','),name:'dq_rule_outcomes.csv',source:'CSV file'})");
+  assert.equal(evaluate('reportMode()'),'outcomes');
+  assert.equal(evaluate('view'),'Data quality dashboard');
+  assert.match(byId('outcomeResults').innerHTML,/All customers.*1,000.*940.*60/);
+  assert.match(byId('outcomeResults').innerHTML,/All organizations.*250.*225.*25/);
+  assert.equal(evaluate('captureWorkspace({}).outcomeFields.party'),'data_domain_type');
+  evaluate('copilotConfigured=false;externalProvider=null;modelEnabled=false');
+  byId('assistantQuestion').value='Create a custom dashboard for invalid count by data domain type as a bar chart';
+  await byId('assistantForm').submit({preventDefault(){}});
+  assert.equal(evaluate('view'),'Custom report');
+  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('customReport.widgets[0].entries.map(item=>item.label)'))),
+    ['Customer','Organization']);
 
   evaluate("navigate('Dashboard')");
   byId('datasetMode').change({target:{value:'outcomes'}});

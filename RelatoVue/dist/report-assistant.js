@@ -7,6 +7,47 @@ const reportAssistant = (() => {
   function plan(question, context) {
     const q=normalize(question);
     if (!q || /\b(delete|drop|truncate|password|credentials|insert|execute sql|update the database|send|upload|export all)\b/.test(q)) return null;
+    const previous=context.previous;
+    if (previous?.action==='customDashboard'&&/\b(remove|hide)\b/.test(q)) {
+      const removeAll=/\b(all|every)\s+(charts?|widgets?|sections?)\b/.test(q);
+      const removed=previous.widgets.filter(widget=>
+        [widget.title,widget.measure,widget.dimension].filter(Boolean).some(value=>contains(q,normalize(value))));
+      if(removeAll)return {action:'clearDashboard'};
+      if(removed.length){
+        const widgets=previous.widgets.filter(widget=>!removed.includes(widget));
+        return widgets.length?{action:'customDashboard',title:previous.title,widgets}:{action:'clearDashboard'};
+      }
+    }
+    const customIntent=/\b(custom|customized|customised|build|create|generate|design|add|update|change)\b/.test(q) &&
+      /\b(dashboard|report|visualization|visualisation|chart|section)\b/.test(q) ||
+      /\b(show|hide)\b.*\b(sections?|widgets?)\b/.test(q);
+    if (customIntent) {
+      const measures=context.measures.filter(name=>contains(q,normalize(name))).sort((a,b)=>q.indexOf(normalize(a))-q.indexOf(normalize(b)));
+      const fields=[...context.dimensions,...(context.dateFields||[])];
+      const groups=[...new Set(fields)].filter(name=>contains(q,normalize(name))&&!measures.includes(name));
+      const aggregation=/\b(average|mean)\b/.test(q)?'average':
+        /\b(count|number of)\s+(records?|rows?)\b|\b(record|row) count\b/.test(q)?'count':'sum';
+      const measure=measures[0]||(/\b(records?|rows?)\b/.test(q)?'count':null);
+      if (!measure) return null;
+      const chart=/\bdonut\b/.test(q)?'donut':/\b(column|columns)\b/.test(q)?'column':
+        /\b(line|trend|over time|monthly)\b/.test(q)?'line':/\b(table|tabular)\b/.test(q)?'table':groups.length?'bar':'table';
+      const dimension=chart==='line'?
+        groups.find(group=>(context.dateFields||[]).includes(group))||context.dateFields?.[0]:groups[0];
+      if (chart==='line'&&!(context.dateFields||[]).includes(dimension)) return null;
+      if (['bar','column','donut'].includes(chart)&&!dimension) return null;
+      const widgets=(measures.length?measures:[measure]).flatMap(metric=>
+        (groups.length?groups:[dimension]).filter(Boolean).map(group=>({
+          title:aggregation+' '+metric+(group?' by '+group:''),
+          measure:metric,dimension:group,chart,aggregation
+        }))).slice(0,6);
+      if (!widgets.length) widgets.push({title:aggregation+' '+measure,measure,chart:'table',aggregation});
+      const adding=/\b(add|include|append)\b/.test(q)&&previous?.action==='customDashboard';
+      const result=adding?previous.widgets.concat(widgets):widgets;
+      return {action:'customDashboard',title:previous?.title||'Custom report',
+        widgets:result.filter((widget,index)=>result.findIndex(item=>
+          item.measure===widget.measure&&item.dimension===widget.dimension&&item.chart===widget.chart&&
+          item.aggregation===widget.aggregation)===index).slice(0,6)};
+    }
     if (/\b(data quality|quality|rule failures|failed rules|duplicates|duplicate|missing fields|missing values)\b/.test(q) ||
         dimensions.some(name=>contains(q,name))) {
       const dimension=dimensions.find(name=>contains(q,name)) || (/\bduplicates?\b/.test(q)?'uniqueness':/\bmissing (fields|values)\b/.test(q)?'completeness':undefined);
@@ -52,7 +93,29 @@ const reportAssistant = (() => {
   }
 
   function validate(plan, context) {
-    if (!plan || !['explain','report','quality','compareGroups','comparePeriods','rank'].includes(plan.action)) return null;
+    if (!plan || !['explain','report','quality','compareGroups','comparePeriods','rank','customDashboard','clearDashboard'].includes(plan.action)) return null;
+    if (plan.action==='clearDashboard') return Object.keys(plan).length===1?{action:'clearDashboard'}:null;
+    if (plan.action==='customDashboard') {
+      const fields=[...context.dimensions,...(context.dateFields||[])];
+      if (Object.keys(plan).some(key=>!['action','title','widgets'].includes(key)) ||
+          typeof plan.title!=='string' || !plan.title.trim() || plan.title.length>100 ||
+          !Array.isArray(plan.widgets) || plan.widgets.length<1 || plan.widgets.length>6) return null;
+      const widgets=[];
+      for (const widget of plan.widgets) {
+        if (!widget || typeof widget!=='object' ||
+            Object.keys(widget).some(key=>!['title','measure','dimension','chart','aggregation'].includes(key)) ||
+            typeof widget.title!=='string' || !widget.title.trim() || widget.title.length>100 ||
+            !(widget.measure==='count'||context.measures.includes(widget.measure)) ||
+            (widget.dimension!==undefined&&!fields.includes(widget.dimension)) ||
+            !['line','column','bar','donut','table'].includes(widget.chart) ||
+            !['sum','average','count'].includes(widget.aggregation) ||
+            (widget.measure==='count'&&widget.aggregation!=='count') ||
+            (['bar','column','donut'].includes(widget.chart)&&!widget.dimension) ||
+            (widget.chart==='line'&&!(context.dateFields||[]).includes(widget.dimension))) return null;
+        widgets.push({...widget});
+      }
+      return {action:'customDashboard',title:plan.title.trim(),widgets};
+    }
     const {action,measure,dimension,chart,period,months,groups}=plan;
     if (measure!==undefined && measure!=='count' && !context.measures.includes(measure)) return null;
     if (action!=='quality' && dimension!==undefined && !context.dimensions.includes(dimension)) return null;
@@ -68,8 +131,38 @@ const reportAssistant = (() => {
         (plan.status!==undefined && !context.groups[plan.status]?.some(value=>/^(closed )?won$/.test(normalize(value)))))) return null;
     return {action,measure,dimension,chart,period,months,groups,status:plan.status,lowest:plan.lowest===true};
   }
-
   function execute(plan, context, rows, columns, current) {
+    if(plan.action==='clearDashboard')return plan;
+    if (plan.action==='customDashboard') {
+      return {...plan,widgets:plan.widgets.map(widget=>{
+        const measureIndex=widget.measure==='count'?-1:columns.indexOf(widget.measure);
+        const dimensionIndex=widget.dimension===undefined?-1:columns.indexOf(widget.dimension);
+        const dateDimension=dimensionIndex>=0&&(context.dateFields||[]).includes(widget.dimension);
+        const groups=new Map();
+        for (const row of rows) {
+          const value=widget.aggregation==='count'?1:measureIndex>=0&&current.numeric(row[measureIndex])?Number(row[measureIndex]):null;
+          if (value===null) continue;
+          const key=dimensionIndex<0?'(All records)':dateDimension?
+            current.month(row[dimensionIndex])||'(Missing)':String(row[dimensionIndex]??'').trim()||'(Missing)';
+          if (!groups.has(key)) groups.set(key,{sum:0,count:0});
+          const item=groups.get(key);
+          item.sum+=value;
+          item.count++;
+        }
+        const all=[...groups].map(([label,item])=>({
+          label,value:widget.aggregation==='average'?item.sum/item.count:item.sum,
+          match:row=>{
+            const value=widget.aggregation==='count'?1:measureIndex>=0&&current.numeric(row[measureIndex])?Number(row[measureIndex]):null;
+            if(value===null)return false;
+            if(dimensionIndex<0)return true;
+            const key=dateDimension?current.month(row[dimensionIndex])||'(Missing)':String(row[dimensionIndex]??'').trim()||'(Missing)';
+            return key===label;
+          }
+        })).sort(widget.chart==='line'?(a,b)=>a.label.localeCompare(b.label):(a,b)=>b.value-a.value);
+        const entries=all.slice(0,25);
+        return {...widget,entries,totalGroups:all.length,truncated:all.length>entries.length};
+      })};
+    }
     const next={measure:plan.measure==='count'?-1:plan.measure===undefined?current.measure:columns.indexOf(plan.measure),
       dimension:plan.dimension===undefined?current.dimension:columns.indexOf(plan.dimension)};
     if (plan.action==='quality' || plan.action==='explain') return {...next,action:plan.action,dimensionName:plan.dimension};

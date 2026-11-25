@@ -34,7 +34,7 @@ See [Change management](CHANGE_MANAGEMENT.md) for the feasibility plan, rollout,
 
 ## Build a report
 
-On **Start**, upload a file, connect to a database, or open a sample. **Dashboard** puts the dataset overview and report sections on one scrollable page. Click a chart item, quality count, or **Explore records** to inspect and export the source rows on a separate page.
+On **Start**, upload a file, connect to a database, or open a sample. Raw records open the **Raw data dashboard**; data-quality outcomes and checks open the **Data quality dashboard**. Each dashboard puts the dataset overview and relevant report sections on one scrollable page. Click a chart item, quality count, or **Explore records** to inspect and export the source rows on a separate page. A natural-language custom report opens in its own **Custom report** view.
 
 RelatoVue recognizes common data quality outcome headers automatically. Raw data opens with performance charts, group comparisons, and a data profile. Use the **Data type** control to correct the selection for unusual schemas. Choose **Data quality outcomes** to map custom outcome columns, or **Aggregate data** to preview and explore other pre-aggregated sources. Performance trend charts for raw data use ISO dates. Donuts require nonnegative totals and at least one positive group.
 
@@ -69,7 +69,9 @@ full_date,rule_name,population_name,population_party_type,population,invalids,va
 18-11-2026,VALD_Initials,Minors,NP,75262,1058,74204,98.59
 ```
 
-Filter by rule, population name, party type, date range or score range. Use **Outcome breakdown** to group the filtered rows by population, rule, party type or date. A rule counts as failed if any included row has a positive invalid count. The dashboard counts each rule once overall and once in each group, using its rule key when supplied. Population grouping uses the name and party type when available. Unnamed populations are grouped by size and party type, so equal sizes can represent several underlying filters.
+For a fuller uploadable example with total population counts grouped by customer and organization domain, use [samples/dq_rule_outcomes.csv](samples/dq_rule_outcomes.csv).
+
+Filter by rule, population name, data domain/party type, date range or score range. Use **Outcome breakdown** to group the filtered rows by population, rule, domain/party type or date. A rule counts as failed if any included row has a positive invalid count. The dashboard counts each rule once overall and once in each group, using its rule key when supplied. Population grouping uses the name and domain/party type when available. Unnamed populations are grouped by size and domain/party type, so equal sizes can represent several underlying filters.
 
 The dashboard keeps supplied scores and counts at the outcome level. For example, the largest invalid count in the sample is 64,917 for `CMPL_BSNNumber` in the Default population. Sort **Reported results** by invalid count, invalid rate, score or date. Pass rate is valid ÷ (valid + invalid), and **Unclassified** is the population outside those two counts. Score filters use the supplied numeric scale. A score of `86.7%` compares as 86.7, and `0.867` compares as 0.867.
 
@@ -79,7 +81,7 @@ RelatoVue also accepts `dimension,rule,passed,failed` and derives each row's pop
 
 ## Ask RelatoVue
 
-Ask questions such as **Which account won the maximum revenue for the quarter ending April 2026?** or **Which quality rules failed?** The assistant can change the report and keep drill-through available. The built-in planner works offline. An optional model proposes actions that RelatoVue validates and calculates locally.
+Ask questions such as **Which account won the maximum revenue for the quarter ending April 2026?** or **Which quality rules failed?** The assistant can change the report and keep drill-through available. Ask RelatoVue or configured Copilot to create a custom dashboard for an in-app report with up to six charts. Specify measures, fields to group by, sum/average/count, and bar, column, line, donut, or table visualizations; follow-up requests can add, replace, or remove charts. Chart selections drill through to matching source rows. The built-in planner works offline for supported requests. An optional model proposes a bounded report plan that RelatoVue validates and calculates locally.
 
 Type **connect to Gemini**, **connect to Claude**, **connect to Grok**, **connect to OpenAI**, **connect to Copilot Studio**, **connect to Ollama**, or **connect to local agent**. Follow the prompts, restart the server, then type **check** and the provider name.
 
@@ -88,7 +90,7 @@ Type **connect to Gemini**, **connect to Claude**, **connect to Grok**, **connec
 | OpenAI, Gemini, Claude, Grok | `RELATOVUE_AI_PROVIDER`, `RELATOVUE_AI_MODEL`, `RELATOVUE_AI_KEY` |
 | Local compatible runtime | Provider `local`, model ID, optional `RELATOVUE_LOCAL_AI_PORT` (default 1234) and key. Serve `/v1/chat/completions` on loopback. |
 | Ollama | `RELATOVUE_OLLAMA_MODEL` with Ollama on port 11434 |
-| Copilot Studio | `RELATOVUE_COPILOT_SECRET` and optional `RELATOVUE_COPILOT_REGION`. Publish an agent that returns report-plan JSON using the contract in `server.py`. |
+| Copilot Studio | `RELATOVUE_COPILOT_SECRET` and optional `RELATOVUE_COPILOT_REGION`. Publish an agent that returns report-plan JSON using the contract in `server.py`, including `customDashboard` with a title and 1–6 declarative widgets when asked for a custom report. |
 
 Keep keys out of chat and Git. Start the server in the same terminal where you set variables. In PowerShell, use a masked prompt:
 
@@ -96,7 +98,7 @@ Keep keys out of chat and Git. Start the server in the same terminal where you s
 $env:RELATOVUE_AI_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Paste your API key' -AsSecureString)).Password
 ```
 
-Cloud providers receive the question and limited report metadata. Raw rows and database credentials stay local.
+Cloud providers receive the question and limited report metadata (available field names and date fields). Raw rows and database credentials stay local. Model output cannot run code or SQL; it must reference available fields and supported operations.
 
 ## Quick answers
 

@@ -94,8 +94,17 @@ class SecurityTests(unittest.TestCase):
             self.assertEqual(self.request('/api/assistant/plan',body={'question':'hi'})[0],401)
             model.assert_not_called()
             self.assertEqual(self.request('/api/assistant/plan',self.cookie,{'question':'hi'})[0],200)
+            model.return_value={'action':'customDashboard','title':'Total rows','widgets':[{
+                'title':'Total rows','measure':'count','chart':'table','aggregation':'count'}]}
+            self.assertEqual(self.request('/api/assistant/plan',self.cookie,{
+                'question':'Create a custom report','measures':[],'dimensions':[],'dateFields':[],'months':[],
+                'previous':model.return_value})[0],200)
             model.return_value={'action':'report','sql':'SELECT secret'}
             self.assertEqual(self.request('/api/assistant/plan',self.cookie,{'question':'hi'})[0],502)
+            model.return_value={'action':'customDashboard','title':'Unsafe','widgets':[{
+                'title':'Unsafe','measure':'secret','chart':'table','aggregation':'sum'}]}
+            self.assertEqual(self.request('/api/assistant/plan',self.cookie,{
+                'question':'Create a custom report','measures':[],'dimensions':[],'dateFields':[],'months':[]})[0],502)
             self.policy['aiProviders']=[];self.write_policy();model.reset_mock()
             self.assertEqual(self.request('/api/assistant/plan',self.cookie,{'question':'hi'})[0],403)
             model.assert_not_called()
@@ -129,9 +138,27 @@ class SecurityTests(unittest.TestCase):
     def test_plan_rejections(self):
         for plan in [{'action':'delete'}, {'action':'rank','measure':'salary'},
                      {'action':'report','period':True}, {'action':'report','months':['1999-01']},
-                     {'action':'rank','lowest':'yes'}, {'action':'report','chart':'script'}]:
+                     {'action':'rank','lowest':'yes'}, {'action':'report','chart':'script'},
+                     {'action':'report','widgets':[]},
+                     {'action':'customDashboard','title':'Sales','widgets':[{
+                         'title':'By region','measure':'Revenue','dimension':'Unknown',
+                         'chart':'bar','aggregation':'sum'}]},
+                     {'action':'customDashboard','title':'Sales','widgets':[{
+                         'title':'By region','measure':'Revenue','dimension':'Region',
+                         'chart':'script','aggregation':'sum'}]},
+                     {'action':'customDashboard','title':'Sales','widgets':[{
+                         'title':'By region','measure':'Revenue','dimension':'Region',
+                         'chart':'bar','aggregation':'sum','code':'alert(1)'}]}]:
             with self.subTest(plan=plan), self.assertRaises(ValueError):
-                security.validate_plan(plan,{})
+                security.validate_plan(plan,{'measures':['Revenue'],'dimensions':['Region']})
+        valid = {'action':'customDashboard','title':'Revenue by region','widgets':[{
+            'title':'Revenue by region','measure':'Revenue','dimension':'Region',
+            'chart':'bar','aggregation':'sum'}]}
+        self.assertEqual(security.validate_plan(valid,{'measures':['Revenue'],'dimensions':['Region']}),valid)
+        invalid_count = {'action':'customDashboard','title':'Rows','widgets':[{
+            'title':'Rows','measure':'count','chart':'table','aggregation':'sum'}]}
+        with self.assertRaises(ValueError):
+            security.validate_plan(invalid_count,{})
 
 
 if __name__ == '__main__': unittest.main()

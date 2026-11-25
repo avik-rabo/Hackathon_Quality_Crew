@@ -38,11 +38,12 @@ let measure, dimension, dateField, schema, sources = [];
 let assistantSetup = null, externalProvider = null;
 let assistantFilter = null, assistantVersion = 0, modelEnabled = false, copilotConfigured = false, previousAssistantPlan = null, assistantAscending = false;
 let profileSettings = {}, referenceFile = null, referenceRequest = 0;
+let customReport = null;
 let outcomeMapping = {};
 let workspaceDefaults = {};
 let datasetMode = 'auto', outcomeFilters = {};
 let requestId = 0, timeChart = 'line', groupChart = 'bar';
-const pages = [['Start','⌂'],['Dashboard','▥'],['Explore records','≡']];
+const startPage = ['Start','⌂'], explorePage = ['Explore records','≡'];
 const blank = value => value == null || String(value).trim() === '';
 const numeric = value => !blank(value) && /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(String(value).trim()) && Number.isFinite(Number(value));
 const dateMonth = value => /^(\d{4}-(?:0[1-9]|1[0-2]))-\d{2}(?:$|[T ])/.exec(String(value ?? ''))?.[1] || '';
@@ -59,6 +60,7 @@ function applyData(next) {
   assistantFilter = null;
   assistantAscending = false;
   previousAssistantPlan = null;
+  customReport = null;
   byId('assistantHistory').replaceChildren();
   byId('assistantAnswer').textContent = '';
   byId('assistantQuestion').value = '';
@@ -102,7 +104,7 @@ function applyData(next) {
   }
   segment = null; missingOnly = false; search = ''; page = 0;
   if (reportMode()!=='raw') windowSize='all';
-  navigate('Dashboard');
+  navigate(reportMode()==='raw'?'Raw data dashboard':'Dashboard');
 }
 const format = value => dataset === demo && measure === 5 ? dollars.format(value) : number.format(value);
 const metricLabel = () => measure < 0 ? 'Records' : dataset.columns[measure];
@@ -144,6 +146,14 @@ function navigate(name, section) {
   segment = null; missingOnly = false; search = ''; page = 0; view = name; render();
   if (section) byId(section)?.scrollIntoView({block:'start'});
   else if (typeof window!=='undefined') window.scrollTo(0,0);
+}
+function customPlan(report) {
+  return {action:'customDashboard',title:report.title,widgets:report.widgets.map(
+    ({title,measure,dimension,chart,aggregation})=>({title,measure,dimension,chart,aggregation}))};
+}
+function dashboardView() {
+  return reportMode()==='raw'?'Raw data dashboard':
+    reportMode()==='aggregate'?'Aggregate data dashboard':'Data quality dashboard';
 }
 function listen(id, fn, event='click') { byId(id)?.addEventListener(event,fn); }
 function performance() {
@@ -398,9 +408,9 @@ function ruleOutcomes() {
   const showScore = outcomeMapping.score>=0, showDate = outcomeMapping.date>=0;
   const showKey = outcomeMapping.ruleKey>=0;
   const headers = ['Rule',...(showKey?['Rule key']:[]),...(showDate?['Outcome date']:[]),...(showGroup?['Population name']:[]),
-    ...(showParty?['Party type']:[]),derived?'Derived population':'Population','Valid','Invalid','Unclassified',
+    ...(showParty?['Data domain / party type']:[]),derived?'Derived population':'Population','Valid','Invalid','Unclassified',
     ...(showScore?['Reported score']:[]),'Pass rate'];
-  const groupByChoices = [['population','Population'],['rule','Rule'],...(showParty?[['party','Party type']]:[]),
+  const groupByChoices = [['population','Population'],['rule','Rule'],...(showParty?[['party','Data domain / party type']]:[]),
     ...(showDate?[['date','Outcome date']]:[])];
   const orderChoices = [['invalid','Most invalid records'],['rate','Highest invalid rate'],
     ...(showScore?[['scoreLow','Lowest score'],['scoreHigh','Highest score']]:[]),
@@ -421,7 +431,7 @@ function ruleOutcomes() {
     '<section class="panel profile-section" id="outcomeFilters"><h2 class="sectiontitle">Filter outcomes</h2>'+
     '<div class="profile-controls">'+choices('ruleFilter','Rule',rules)+
     (showGroup?choices('groupFilter','Population',distinct('group')):'')+
-    (showParty?select('partyFilter','Party type',[['','All party types'],...distinct('party')]):'')+
+    (showParty?select('partyFilter','Data domain / party type',[['','All domain / party types'],...distinct('party')]):'')+
     (showDate?input('from','From date','date')+input('to','To date','date'):'')+
     (showScore?input('minScore','Minimum score','number')+input('maxScore','Maximum score','number'):'')+
     '<label class="inline-check"><input id="outcome-failures" type="checkbox"'+(outcomeFilters.failures?' checked':'')+'> With invalid records</label>'+
@@ -550,7 +560,7 @@ function outcomeRankingChart(groups, groupBy) {
   const byRule = groupBy==='rule';
   const metric = byRule ? 'maxInvalid' : 'failed';
   const title = byRule ? 'Largest invalid counts by rule' : {
-    population:'Failed rules by population',party:'Failed rules by party type',date:'Failed rules by date'
+    population:'Failed rules by population',party:'Failed rules by data domain / party type',date:'Failed rules by date'
   }[groupBy];
   const visible = groups.slice(0,6).filter(group=>group[metric]>0);
   const leading = visible.length>1 && visible[0][metric]>visible[1][metric];
@@ -847,8 +857,84 @@ function dashboard() {
     bindRows(rows);
   }
 }
+function customReportView() {
+  if (!customReport) {
+    navigate(dashboardView());
+    return;
+  }
+  const back=dashboardView();
+  const valueLabel=widget=>widget.measure==='count'?'Records':widget.measure;
+  const formatValue=(widget,value)=>dataset===demo&&widget.measure==='Revenue'?dollars.format(value):number.format(value);
+  const colors=['#2C3696','#F36717','#F9B248','#8793DB','#6F78A9'];
+  const widgetMarkup=(widget,index)=>{
+    const entries=widget.entries;
+    const max=Math.max(1,...entries.map(({value})=>Math.abs(value)));
+    const id=(entryIndex)=>'custom-'+index+'-'+entryIndex;
+    let chart='';
+    if(widget.chart==='table'){
+      chart='<div class="scroll"><table><thead><tr><th scope="col">'+html(widget.dimension||'Scope')+
+        '</th><th scope="col">'+html(valueLabel(widget))+'</th></tr></thead><tbody>'+entries.map((entry,j)=>
+        '<tr><td><button id="'+id(j)+'">'+html(entry.label)+'</button></td><td>'+html(formatValue(widget,entry.value))+'</td></tr>').join('')+
+        '</tbody></table></div>';
+    }else if(widget.chart==='donut'&&entries.length&&entries.every(entry=>entry.value>=0)&&entries.some(entry=>entry.value>0)){
+      const total=entries.reduce((sum,entry)=>sum+entry.value,0);
+      let position=0;
+      const stops=entries.map((entry,j)=>{
+        const start=position;
+        position+=entry.value/total*100;
+        return colors[j%colors.length]+' '+start+'% '+Math.min(position,100)+'%';
+      }).join(',');
+      chart='<div class="donut-layout"><div class="donut" style="--slices:'+stops+'" aria-hidden="true"><div><strong>'+
+        html(formatValue(widget,total))+'</strong><span>Total</span></div></div><div class="donut-key">'+entries.map((entry,j)=>
+        '<button id="'+id(j)+'"><span class="swatch" style="--swatch:'+colors[j%colors.length]+'"></span>'+
+        '<span>'+html(entry.label)+'</span><strong>'+html(number.format(entry.value/total*100))+'%</strong></button>').join('')+
+        '</div></div>';
+    }else if(widget.chart==='line'&&entries.length){
+      const low=Math.min(0,...entries.map(entry=>entry.value)), high=Math.max(0,...entries.map(entry=>entry.value));
+      const y=value=>10+(high-value)/(high-low||1)*80, x=i=>(i+.5)/entries.length*100;
+      chart='<div class="trend"><div class="plot"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'+
+        '<polyline points="'+entries.map((entry,i)=>x(i)+','+y(entry.value)).join(' ')+'" vector-effect="non-scaling-stroke"/></svg>'+
+        entries.map((entry,j)=>'<button class="point" id="'+id(j)+'" style="--x:'+x(j)+'%;--y:'+y(entry.value)+'%" title="'+
+          html(entry.label+' · '+formatValue(widget,entry.value))+'" aria-label="'+html(entry.label+' '+formatValue(widget,entry.value))+'"></button>').join('')+
+        '</div><div class="axis" style="--count:'+entries.length+'">'+entries.map(entry=>'<span>'+html(entry.label)+'</span>').join('')+'</div></div>';
+    }else if(widget.chart==='column'&&entries.length){
+      const low=Math.min(0,...entries.map(entry=>entry.value)), high=Math.max(0,...entries.map(entry=>entry.value));
+      const percent=value=>(value-low)/(high-low||1)*100;
+      chart='<div class="chart" style="--count:'+entries.length+';--zero:'+percent(0)+'%">'+entries.map((entry,j)=>
+        '<button class="bar" id="'+id(j)+'" style="--bottom:'+Math.min(percent(entry.value),percent(0))+'%;--height:'+
+        Math.abs(percent(entry.value)-percent(0))+'%" title="'+html(entry.label+' · '+formatValue(widget,entry.value))+
+        '" aria-label="'+html(entry.label+' '+formatValue(widget,entry.value))+'"><span class="barplot"><b'+
+        (entry.value<0?' class="negative"':'')+'></b></span><span>'+html(entry.label)+'</span></button>').join('')+'</div>';
+    }else{
+      chart='<div class="rank">'+entries.map((entry,j)=>
+        '<button id="'+id(j)+'"><span>'+html(entry.label)+'</span><strong>'+html(formatValue(widget,entry.value))+
+        '</strong><span class="track"><span style="width:'+(Math.abs(entry.value)/max*100)+'%;'+
+        (entry.value<0?'background:#F36717':'')+'"></span></span></button>').join('')+'</div>';
+    }
+    return '<section class="panel"><div class="panelhead"><div><h3>'+html(widget.title)+'</h3><p>'+
+      html(widget.aggregation+' of '+valueLabel(widget)+(widget.dimension?' grouped by '+widget.dimension:''))+
+      '</p></div><button class="btn" id="remove-widget-'+index+'" aria-label="Remove '+html(widget.title)+'">Remove</button></div>'+
+      (widget.chart==='donut'&&!chart.includes('donut-layout')?'<p class="notice">Donut requires nonnegative totals; showing a bar chart instead.</p>':'')+
+      chart+(widget.truncated?'<p class="subtle">Showing the top 25 of '+number.format(widget.totalGroups)+' groups.</p>':'')+'</section>';
+  };
+  byId('app').innerHTML=hero(dataset.source,customReport.title,'Custom report generated from your question.',action('Back to dashboard','customBack',true))+
+    '<div class="grid">'+customReport.widgets.map(widgetMarkup).join('')+'</div>';
+  listen('customBack',()=>navigate(back));
+  customReport.widgets.forEach((widget,index)=>{
+    listen('remove-widget-'+index,()=>{
+      customReport.widgets=customReport.widgets.filter((_,item)=>item!==index);
+      if(!customReport.widgets.length) customReport=null;
+      previousAssistantPlan=customReport?customPlan(customReport):null;
+      render();
+    });
+    widget.entries.forEach((entry,entryIndex)=>listen('custom-'+index+'-'+entryIndex,
+      ()=>drill(entry.label,entry.match)));
+  });
+}
 function render() {
-  const visible = dataset ? pages : pages.slice(0,1);
+  const dashboardName=dataset?dashboardView():'Dashboard';
+  if(dataset&&['Dashboard','Raw data dashboard','Data quality dashboard','Aggregate data dashboard'].includes(view)) view=dashboardName;
+  const visible=dataset?[startPage,[dashboardName,'▥'],...(customReport?[['Custom report','✦']]:[]),explorePage]:[startPage];
   byId('nav').innerHTML = visible.map(([name,icon],i)=>'<button id="nav'+i+'" aria-current="'+(view===name)+'"><i aria-hidden="true">'+icon+'</i>'+name+'</button>').join('');
   visible.forEach(([name],i)=>listen('nav'+i,()=>{navigate(name);byId('nav'+i).focus();}));
   byId('crumb').textContent=view;
@@ -856,7 +942,8 @@ function render() {
   byId('assistantPanel').hidden = false;
   byId('assistantClear').hidden = !assistantFilter && windowSize==='all';
   byId('replace').hidden = !dataset || view === 'Start';
-  ({Start:start,Dashboard:dashboard,'Explore records':explore})[view]();
+  ({Start:start,Dashboard:dashboard,'Raw data dashboard':dashboard,'Data quality dashboard':dashboard,
+    'Aggregate data dashboard':dashboard,'Custom report':customReportView,'Explore records':explore})[view]();
   if (dataset?.truncated && view!=='Start') byId('app').insertAdjacentHTML('beforeend','<p class="notice" role="status">Showing '+number.format(dataset.rowLimit??10000)+' rows. The source returned more rows than the selected limit.</p>');
 }
 function fileDelimiter(text,filename) {
@@ -939,14 +1026,28 @@ async function readFlatFile(file) {
 function assistantContext() {
   const measures = schema.filter(field=>field.numeric).map(field=>field.name);
   const dimensions = schema.filter(field=>!field.date).map(field=>field.name);
+  const dateFields = schema.filter(field=>field.date).map(field=>field.name);
   const groups = Object.create(null);
   for (const field of schema.filter(item=>item.category)) {
     groups[field.name] = [...new Set(dataset.rows.filter(row=>!blank(row[field.index])).map(row=>String(row[field.index])))];
   }
-  return {measures,dimensions,groups,months:dateKeys()};
+  return {measures,dimensions,dateFields,groups,months:dateKeys(),previous:previousAssistantPlan};
 }
 function applyAssistantResult(result) {
   const mode = reportMode();
+  if(result.action==='clearDashboard'){
+    customReport=null;
+    previousAssistantPlan=null;
+    if(view==='Custom report')navigate(dashboardView());
+    return 'Custom dashboard cleared.';
+  }
+  if (result.action==='customDashboard') {
+    customReport=result;
+    previousAssistantPlan=customPlan(result);
+    navigate('Custom report');
+    return 'Created a custom dashboard with '+number.format(result.widgets.length)+' chart'+
+      (result.widgets.length===1?'':'s')+'. Select a chart item to inspect its records.';
+  }
   if (mode==='outcomes') {
     if (result.action!=='explain' && result.action!=='quality') return 'Use the outcome filters and breakdown on the dashboard to compare reported results.';
     const derived = derivePopulation();
@@ -1023,7 +1124,7 @@ function applyAssistantResult(result) {
       if (!totals.some(value=>value>0)||totals.some(value=>value<0)) answer+=' Showing bars because these totals cannot be shown as a donut.';
     }
   }
-  navigate('Dashboard','dashboardPerformance');
+  navigate(dashboardView(),'dashboardPerformance');
   return answer+' Select a chart item to inspect its records.';
 }
 
@@ -1159,13 +1260,6 @@ listen('assistantForm',async event=>{
     chatMessage('RelatoVue','Load a dataset to ask analytical questions. To configure an agent, type “connect to Copilot Studio” or “connect to Ollama”.');
     return;
   }
-  if (reportMode()==='outcomes' || reportMode()==='aggregate') {
-    const context = {measures:[],dimensions:[],groups:{},months:[]};
-    const request = reportAssistant.plan(question,context);
-    const result = request?.action==='explain' || request?.action==='quality' ? request : {action:'compare'};
-    chatMessage('RelatoVue',applyAssistantResult(result));
-    return;
-  }
   const context=assistantContext();
   const answer=byId('assistantAnswer');
   const local=reportAssistant.validate(reportAssistant.plan(question,context),context);
@@ -1176,7 +1270,7 @@ listen('assistantForm',async event=>{
   if (!blocked && (copilotConfigured || (!plan && (modelEnabled || externalProvider)))) {
     answer.textContent=copilotConfigured?'Asking Microsoft Copilot…':'Interpreting the question with '+(providerNames[externalProvider]||'Ollama')+'…';
     try {
-      const {groups,...metadata}=context;
+      const {groups,previous,...metadata}=context;
       const statusFields=Object.keys(groups).filter(key=>/^(stage|status|outcome)$/i.test(key) &&
         groups[key].some(value=>/^(closed )?won$/i.test(value.trim())));
       const response=await fetch('/api/assistant/plan',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -1201,7 +1295,10 @@ listen('assistantForm',async event=>{
   }
   if(version!==assistantVersion||view!==startingView) return;
   const result=plan&&reportAssistant.execute(plan,context,dataset.rows,dataset.columns,{measure,dimension,dateField,numeric,month:dateMonth});
-  if (result) previousAssistantPlan={action:plan.action,measure:plan.measure,dimension:plan.dimension,chart:plan.chart};
+  if(result?.action==='customDashboard') {
+    previousAssistantPlan=customPlan(result);
+  } else if(result?.action==='clearDashboard') previousAssistantPlan=null;
+  else if (result) previousAssistantPlan={action:plan.action,measure:plan.measure,dimension:plan.dimension,chart:plan.chart};
   if (copilotConfigured && modelUnavailable) byId('assistantProvider').textContent='Microsoft Copilot unavailable · Report engine';
   const reply=result?mode+' · '+applyAssistantResult(result):
     (modelUnavailable?'The configured assistant provider is unavailable. ':'')+
@@ -1230,7 +1327,7 @@ listen('referenceUpload',async e=>{
     if (request !== referenceRequest) return;
     referenceFile = reference;
     delete profileSettings.accuracy;
-    if (view === 'Dashboard' && reportMode()==='raw') {
+    if (view === 'Raw data dashboard' && reportMode()==='raw') {
       const top = byId('profile-accuracy').getBoundingClientRect().top;
       render();
       window.scrollBy(0,byId('profile-accuracy').getBoundingClientRect().top-top);

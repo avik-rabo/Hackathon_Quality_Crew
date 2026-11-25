@@ -1,0 +1,5 @@
+full_date,rule_name,rule_key,population_name,data_domain_type,population,valid_count,invalid_count,score
+2026-11-18,Customer email format,CUST-EMAIL,All customers,Customer,1000,940,60,94
+2026-11-18,Customer ID present,CUST-ID,All customers,Customer,1000,990,10,99
+2026-11-18,Organization registration valid,ORG-REG,All organizations,Organization,250,225,25,90
+2026-11-18,Organization name present,ORG-NAME,All organizations,Organization,250,250,0,100
