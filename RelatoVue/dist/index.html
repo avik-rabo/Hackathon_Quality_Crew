@@ -214,6 +214,9 @@ th,td{padding-left:4px;padding-right:4px;overflow-wrap:anywhere}
 .chat-history{height:min(37vh,300px);overflow-y:auto;overscroll-behavior:contain}
 .chat-history p{padding:7px 9px;border-radius:7px;background:#F2F4FF;overflow-wrap:anywhere}
 .chat-history .chat-user{background:#FFF0D9}
+.chat-history .chat-ranking{display:block;width:100%;margin-top:6px;padding:6px 8px;white-space:normal;overflow-wrap:anywhere;text-align:left;font-size:12px}
+.assistant #assistantSuggestions{display:grid;gap:4px;max-height:160px;overflow-y:auto;margin-top:6px}
+.assistant #assistantSuggestions .btn{white-space:normal;overflow-wrap:anywhere;text-align:left;padding:6px 8px;font-size:12px}
 .assistant form input{min-width:0;width:100%;flex-basis:100%}
 .sidefoot{padding-bottom:45px}
 @media(max-width:740px){.assistant,.assistant:not([open]){position:static;width:100%;box-shadow:none}.sidefoot{padding-bottom:7px}}
@@ -234,6 +237,7 @@ th,td{padding-left:4px;padding-right:4px;overflow-wrap:anywhere}
 <details class="assistant" id="assistantPanel" hidden>
 <summary>Ask RelatoVue</summary>
 <p id="assistantProvider">Report engine · Microsoft Copilot not connected</p>
+<details id="assistantExamples" hidden><summary>Questions for this file</summary><div id="assistantSuggestions"></div></details>
 <div id="assistantHistory" class="chat-history" role="log" aria-label="Conversation"></div>
 <p>Ask about a loaded report, or type “connect to Gemini”, “connect to Copilot Studio”, or “connect to local agent”.</p>
 <form id="assistantForm"><input id="assistantQuestion" aria-label="Ask about a report or agent setup" required maxlength="600" placeholder="Ask about this dataset">

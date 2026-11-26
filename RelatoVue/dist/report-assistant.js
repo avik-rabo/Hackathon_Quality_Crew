@@ -4,6 +4,220 @@ const reportAssistant = (() => {
   const contains = (text,value) => (' '+text+' ').includes(' '+value+' ');
   const has = (text,pattern) => pattern.test(text);
   const dimensions = ['completeness','validity','accuracy','timeliness','consistency','uniqueness'];
+  const outcomeGroupId = group=>JSON.stringify([group.label,group.party,group.population,group.ruleKey]);
+  function outcomeSuggestions(cap) {
+    if (!cap?.mapped) return [];
+    if (!cap.hasOutcomes) return ['Show outcome summary'];
+    const scoredPopulations=cap.groups.population.filter(group=>group.hasScores);
+    return [
+      'Show outcome summary',
+      'Which rules have the largest invalid counts?',
+      ...(cap.hasScores?['Show top five lowest scoring rules']:[]),
+      ...(cap.hasAssessed && cap.groups.population.length?['Which population has the highest failure rate?']:[]),
+      ...(cap.groups.party.length?['Which domain has the most failed rules?']:[]),
+      ...(scoredPopulations.length>=2?[
+        'Compare populations '+scoredPopulations[0].label+' versus '+scoredPopulations[1].label+' by average score'
+      ]:[]),
+      ...(cap.dates.length>=2?['Show failed rules trend by reporting date']:[]),
+      ...(cap.scoreDates.length>=2?[
+        'Show average score trend by reporting date',
+        'Compare average scores between the latest two reporting dates',
+        'Which rules deteriorated most between the latest two reporting dates?'
+      ]:[])
+    ];
+  }
+  function outcomeLimit(question, q, entity) {
+    const words=['one','two','three','four','five','six','seven','eight','nine','ten',
+      'eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+    const tens=['twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+    const match=q.match(/\b(?:top|bottom|lowest|highest|worst|best)\s+([a-z]+)(?:\s+([a-z]+))?\b/);
+    const word=match?.[1], next=match?.[2];
+    const numeric=question.match(/\b(?:top|bottom|lowest|highest|worst|best)\s+([+-]?\d+(?:\.\d+)?)\b/i)?.[1];
+    if (numeric!==undefined) return Number(numeric);
+    if (/\bhundred(?: and)? (?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b/.test(q)) return 101;
+    if (word==='hundred' || word==='one' && next==='hundred') return 100;
+    if (tens.includes(word)) return (tens.indexOf(word)+2)*10+(words.slice(0,9).includes(next)?words.indexOf(next)+1:0);
+    if (words.includes(word)) return words.indexOf(word)+1;
+    if (['zero','thousand','million'].includes(word)) return 0;
+    const singular={population:/\b(population|segment)\b/,party:/\b(domain|party type)\b/,rule:/\brule\b/}[entity];
+    const plural={population:/\b(populations|segments)\b/,party:/\b(domains|party types)\b/,rule:/\brules\b/}[entity];
+    return singular?.test(q) && !plural.test(q)?1:5;
+  }
+  const outcomeHelp = message=>({action:'outcomeHelp',message});
+  function outcomePlan(question,q,cap) {
+    const pending=cap.pending;
+    if (pending) {
+      const answer=q.replace(/^(?:use|i mean|use the|i mean the)\s+/,'');
+      const choice=pending.choices.find((item,index)=>answer===normalize(item.label)||q===String(index+1) ||
+        item.plan.metric==='ruleRate' && /^(?:the )?(?:failed rules|rule failures|rule failure rate|rule failure proportion)$/.test(answer) ||
+        item.plan.metric==='invalidRate' && /^(?:the )?(?:record failure rate|invalid record rate|invalid rate|worst outcome invalid rate)$/.test(answer));
+      if (choice) return choice.plan;
+    }
+    const compare=/\b(compare|versus|vs|difference)\b/.test(q);
+    const changes=/\b(deteriorat\w*|improv\w*|declin\w*)\b/.test(q);
+    const trend=/\b(trends?|over time)\b|\bby (?:reporting )?date\b/.test(q);
+    const rank=/\b(top|bottom|lowest|least|fewest|smallest|worst|highest|most|greatest|largest|best|minimum|maximum)\b/.test(q);
+    const summary=/\b(summary|overview|summarize|summarise|how many|number of|count)\b/.test(q);
+    const score=/\b(score|scores|scoring)\b/.test(q) || cap.score && contains(q,normalize(cap.score));
+    const population=/\b(populations?|segments?)\b/.test(q);
+    const party=/\b(domains?|party types?)\b/.test(q);
+    const rules=/\brules?\b/.test(q) || cap.rule && contains(q,normalize(cap.rule));
+    const outcomes=/\b(outcomes?|results?)\b/.test(q);
+    const failed=/\b(failed|failing|failures?)\b/.test(q);
+    const rate=/\b(rate|proportion|percentage|percent)\b/.test(q);
+    let metric=rate && /\b(rule failure|failed rule|failing rule)\b/.test(q)?'ruleRate':
+      rate && /\b(invalid|record|records)\b/.test(q)?'invalidRate':rate && failed?'failureRate':
+      score || changes?'score':outcomes && (failed || /\b(invalid|invalids)\b/.test(q))?'failedOutcomes':
+      /\b(invalid|invalids)\b/.test(q)?'invalidCount':failed?'failedRules':outcomes?'outcomes':
+      /\bassessed\b/.test(q)?'assessedRules':rules?'rules':null;
+    if (!metric && !summary) return undefined;
+    if (!rank && !compare && !trend && !changes && !summary) return undefined;
+    if (!cap.mapped) return outcomeHelp('Map the rule name and count columns first.');
+    if (/\b(weighted|median|sum|total invalid|unique impacted|distinct impacted|quarter|months?|years?|yesterday|today|only|excluding|except|where)\b/.test(q))
+      return outcomeHelp('That scope or aggregation is not supported. Use dashboard filters, supplied score averages, or two explicit ISO reporting dates; counts across rules are not distinct impacted records.');
+    const dates=[...new Set(question.match(/\b\d{4}-\d{2}-\d{2}\b/g)||[])];
+    const dateComparison=changes || compare && (dates.length || /\b(dates?|periods?|latest|last)\b/.test(q));
+    if (dateComparison && (population || party))
+      return outcomeHelp('Apply population or domain restrictions with the dashboard filters before comparing reporting dates.');
+    if ((/\b\d{4}\b/.test(q) || /\b(latest|last|recent|since|before|after|during)\b/.test(q)) && !dateComparison)
+      return outcomeHelp('Set date restrictions with the dashboard filters, or compare two explicit ISO reporting dates.');
+    let entity=party?'party':population?'population':rules?'rule':'all';
+    if (rank && rules && (population || party) && /\bby (?:data )?(?:population|domain)/.test(q))
+      return outcomeHelp('For rule rankings within a population or domain, select that dashboard filter first. Nested rankings are not supported.');
+    const selectors=[];
+    if (compare && !dateComparison) {
+      const entities=entity==='all'?['population','party']:[entity];
+      const candidates=entities.map(key=>({key,groups:cap.groups[key]||[]}))
+        .map(({key,groups})=>({key,groups:groups.filter(group=>contains(q,normalize(group.label))||contains(q,normalize(group.name)))}))
+        .filter(item=>item.groups.length);
+      if (candidates.length!==1) return outcomeHelp('Name two populations or two domains to compare, including domain names when population names are ambiguous.');
+      entity=candidates[0].key;
+      const groups=candidates[0].groups;
+      const exactGroups=groups.filter(group=>contains(q,normalize(group.label)));
+      const names=[...new Set(groups.map(group=>group.name))].sort((a,b)=>q.indexOf(normalize(a))-q.indexOf(normalize(b)));
+      if (exactGroups.length===2) {
+        exactGroups.sort((a,b)=>q.indexOf(normalize(a.label))-q.indexOf(normalize(b.label)));
+        selectors.push(...exactGroups.map(group=>[group.id]));
+      } else if (names.length!==2) return outcomeHelp('Name exactly two populations or domains. Use the complete name and domain to distinguish identical population names.');
+      else for (const name of names) {
+        const matches=groups.filter(group=>group.name===name);
+        const exact=matches.filter(group=>contains(q,normalize(group.label)));
+        selectors.push((exact.length?exact:matches).map(group=>group.id));
+      }
+    } else if (/\b(for|in|on)\b/.test(q) && !dateComparison)
+      return outcomeHelp('Apply population, domain, date or score restrictions with the dashboard filters before asking this question.');
+    if (summary && !rank && !compare && !trend && !changes && !population && !party) entity='all';
+    if (entity==='population' && !cap.groups.population.length || entity==='party' && !cap.groups.party.length)
+      return outcomeHelp('This source has no usable '+(entity==='party'?'domain':'population')+' names. Try a rule-based question.');
+    if (metric==='score' && !cap.hasScores)
+      return outcomeHelp('There are no numeric supplied reported scores in this source. Calculated pass rates are not substituted.');
+    if (['failureRate','ruleRate','invalidRate'].includes(metric) && !cap.hasAssessed)
+      return outcomeHelp('There are no assessed outcomes with positive valid + invalid counts in this source. A failure rate is undefined.');
+    if ((trend || dateComparison) && cap.dates.length<2)
+      return outcomeHelp('Time analysis requires at least two usable reporting dates in the loaded source.');
+    if ((trend || dateComparison) && metric==='score' && cap.scoreDates.length<2)
+      return outcomeHelp('At least two reporting dates need comparable values with numeric supplied scores.');
+    if (dateComparison && dates.length!==0 && (dates.length!==2 || !dates.every(date=>cap.dates.includes(date))))
+      return outcomeHelp('Specify two distinct ISO reporting dates present in the loaded source; unavailable dates are not substituted.');
+    const lowest=/\b(lowest|least|fewest|smallest|worst|bottom|deteriorat\w*|declin\w*)\b/.test(q) ||
+      !/\b(highest|most|largest|best|top)\b/.test(q) && /\b(minimum|min)\b/.test(q);
+    const aggregation=/\b(average|mean)\b/.test(q)?'average':/\b(minimum|min)\b/.test(q)?'minimum':
+      /\b(maximum|max)\b/.test(q)?'maximum':trend || dateComparison || compare?'average':lowest?'minimum':'maximum';
+    const op=changes?'changes':dateComparison?'dates':trend?'trend':compare?'compare':summary && !rank && entity==='all'?'summary':'rank';
+    if (changes && (entity!=='rule' || metric!=='score')) return outcomeHelp('Ask which rules improved or deteriorated between two reporting dates.');
+    if (op==='summary' && (!metric || /\b(summary|overview|summarize|summarise)\b/.test(q))) metric='summary';
+    const limit=outcomeLimit(question,q,entity);
+    if (!Number.isInteger(limit)||limit<1||limit>100) return null;
+    if (op==='rank' && entity==='rule' && metric==='score')
+      return {action:'outcomeRank',limit,lowest,aggregation};
+    return {action:'outcomeQuery',op,entity,metric:metric||'summary',aggregation,limit,lowest,dates,selectors};
+  }
+  function outcomeValue(plan,items,current) {
+    if (plan.metric==='score') {
+      const scored=items.filter(item=>item.scoreValue!==null);
+      if (!scored.length) return null;
+      const value=plan.aggregation==='average'?scored.reduce((mean,item,index)=>
+        mean*(index/(index+1))+item.scoreValue/(index+1),0):
+        scored.reduce((value,item)=>plan.aggregation==='minimum'?Math.min(value,item.scoreValue):Math.max(value,item.scoreValue),scored[0].scoreValue);
+      return {value,outcomes:scored};
+    }
+    if (plan.metric==='invalidRate') {
+      const assessed=items.filter(item=>item.rate!==null);
+      if (!assessed.length) return null;
+      const worst=assessed.reduce((a,b)=>a.rate<b.rate?a:b);
+      return {value:worst.invalid/(worst.valid+worst.invalid),numerator:worst.invalid,denominator:worst.valid+worst.invalid,outcomes:assessed};
+    }
+    const assessed=items.filter(item=>item.valid+item.invalid>0);
+    const summary=current.summarizeOutcomes(assessed);
+    const failed=items.filter(item=>item.invalid>0);
+    if (plan.metric==='ruleRate') return summary.rules?{value:summary.failed/summary.rules,numerator:summary.failed,denominator:summary.rules,outcomes:assessed}:null;
+    const value={rules:()=>current.summarizeOutcomes(items).rules,assessedRules:()=>summary.rules,failedRules:()=>summary.failed,
+      outcomes:()=>items.length,failedOutcomes:()=>failed.length,invalidCount:()=>items.reduce((max,item)=>Math.max(max,item.invalid),0)}[plan.metric]();
+    return {value,outcomes:plan.metric==='failedRules'||plan.metric==='failedOutcomes'?failed:items};
+  }
+  function executeOutcome(plan,cap,current) {
+    const items=current.outcomeRows;
+    if (!items.length) return outcomeHelp('There are no usable rule outcomes in the current dashboard scope. Review the active filters.');
+    if (plan.metric==='failureRate') return {action:'outcomeClarify',
+      message:'Does "failure rate" mean failed distinct rules divided by assessed distinct rules, or the worst individual outcome invalid / (valid + invalid) rate? Populations and rules may overlap; these are not distinct impacted-record rates.',
+      choices:[['Rule failure proportion','ruleRate'],['Worst outcome invalid rate','invalidRate']].map(([label,metric])=>({label,plan:{...plan,metric}}))};
+    const ambiguous=plan.selectors.findIndex(ids=>ids.length>1);
+    if (ambiguous>=0) return {action:'outcomeClarify',message:'That population name belongs to multiple domains. Choose the intended population identity.',
+      choices:plan.selectors[ambiguous].map(id=>({label:cap.groups[plan.entity].find(group=>group.id===id).label,
+        plan:{...plan,selectors:plan.selectors.map((ids,index)=>index===ambiguous?[id]:ids)}}))};
+    const availableDates=[...new Set(items.map(item=>item.date).filter(Boolean))].sort();
+    const dateOp=['dates','changes','trend'].includes(plan.op);
+    if (dateOp && availableDates.length<2) return outcomeHelp('The active dashboard scope needs at least two reporting dates. Review the date and other filters.');
+    const dates=plan.dates.length?plan.dates.slice().sort():availableDates.slice(-2);
+    if (dateOp && !dates.every(date=>availableDates.includes(date)))
+      return outcomeHelp('One or both requested reporting dates have no outcomes after the active filters. Dates were not substituted.');
+    const makeEntry=(label,rows,extra={})=>{
+      const value=outcomeValue(plan,rows,current);
+      return value?{label,ruleKey:'',...value,...extra}:null;
+    };
+    let entries=[],difference,missingGroups=0;
+    if (plan.op==='summary') {
+      const metrics=plan.metric==='summary'?['rules','assessedRules','failedRules','outcomes','failedOutcomes']:[plan.metric];
+      entries=metrics.map(metric=>({label:metric,ruleKey:'',...outcomeValue({...plan,metric},items,current)}));
+    } else if (plan.op==='trend' || plan.op==='dates') {
+      entries=(plan.op==='trend'?availableDates:dates).map(date=>makeEntry(date,items.filter(item=>item.date===date))).filter(Boolean);
+      if (entries.length<2) return outcomeHelp('At least two reporting dates need comparable values after excluding missing scores or unassessed rates.');
+      if (plan.op==='dates' && entries.length===2) difference=entries[1].value-entries[0].value;
+    } else if (plan.op==='changes') {
+      entries=current.summarizeOutcomes(items,'rule').populations.flatMap(group=>{
+        const before=outcomeValue(plan,group.outcomes.filter(item=>item.date===dates[0]),current);
+        const after=outcomeValue(plan,group.outcomes.filter(item=>item.date===dates[1]),current);
+        if (!before || !after) return [];
+        return [{label:group.label,ruleKey:group.ruleKey,value:after.value-before.value,before:before.value,after:after.value,
+          outcomes:[...before.outcomes,...after.outcomes]}];
+      }).filter(entry=>plan.lowest?entry.value<0:entry.value>0);
+    } else {
+      const groups=plan.entity==='all'?[{label:'Current scope',outcomes:items}]:
+        current.summarizeOutcomes(items,plan.entity).populations;
+      entries=groups.flatMap(group=>{
+        if (['population','party'].includes(plan.entity) && !group.label) {missingGroups+=group.outcomes.length;return [];}
+        if (plan.op==='compare' && !plan.selectors.some(ids=>ids.includes(outcomeGroupId(group)))) return [];
+        const entry=makeEntry(current.labelOutcomeGroup(group),group.outcomes,{ruleKey:group.ruleKey||'',id:outcomeGroupId(group)});
+        return entry?[entry]:[];
+      });
+      if (plan.op==='compare') {
+        entries.sort((a,b)=>plan.selectors.findIndex(ids=>ids.includes(a.id))-plan.selectors.findIndex(ids=>ids.includes(b.id)));
+        if (entries.length!==2) return outcomeHelp('Both selected groups need usable values in the active scope. Review the dashboard filters.');
+        difference=entries[1].value-entries[0].value;
+      }
+    }
+    if (['rank','changes'].includes(plan.op)) entries.sort((a,b)=>(plan.lowest?1:-1)*(a.value-b.value) || a.label.localeCompare(b.label) || a.ruleKey.localeCompare(b.ruleKey));
+    const limit=['rank','changes'].includes(plan.op)?plan.limit:100;
+    const analyzed=['dates','changes'].includes(plan.op)?items.filter(item=>dates.includes(item.date)):items;
+    const boundary=entries[Math.min(entries.length,limit)-1]?.value;
+    return {...plan,entries:entries.slice(0,limit),totalGroups:entries.length,scopeCount:items.length,
+      dates:plan.op==='trend'?availableDates:dateOp?dates:[],
+      boundaryTies:['rank','changes'].includes(plan.op)?entries.filter(entry=>entry.value===boundary).length:0,
+      analyzedCount:analyzed.length,
+      missingScores:plan.metric==='score'?analyzed.filter(item=>item.scoreValue===null).length:0,
+      unassessedOutcomes:plan.metric.endsWith('Rate')?analyzed.filter(item=>item.valid+item.invalid===0).length:0,
+      missingDates:dateOp?items.filter(item=>!item.date).length:0,missingGroups,difference};
+  }
   function plan(question, context) {
     const q=normalize(question);
     if (!q || /\b(delete|drop|truncate|password|credentials|insert|execute sql|update the database|send|upload|export all)\b/.test(q)) return null;
@@ -47,6 +261,10 @@ const reportAssistant = (() => {
         widgets:result.filter((widget,index)=>result.findIndex(item=>
           item.measure===widget.measure&&item.dimension===widget.dimension&&item.chart===widget.chart&&
           item.aggregation===widget.aggregation)===index).slice(0,6)};
+    }
+    if (context.outcomes) {
+      const outcome=outcomePlan(question,q,context.outcomes);
+      if (outcome!==undefined) return outcome;
     }
     if (/\b(data quality|quality|rule failures|failed rules|duplicates|duplicate|missing fields|missing values)\b/.test(q) ||
         dimensions.some(name=>contains(q,name))) {
@@ -93,7 +311,37 @@ const reportAssistant = (() => {
   }
 
   function validate(plan, context) {
-    if (!plan || !['explain','report','quality','compareGroups','comparePeriods','rank','customDashboard','clearDashboard'].includes(plan.action)) return null;
+    if (!plan || !['explain','report','quality','compareGroups','comparePeriods','rank','outcomeRank','outcomeQuery','outcomeHelp','customDashboard','clearDashboard'].includes(plan.action)) return null;
+    if (plan.action==='outcomeHelp') return context.outcomes && typeof plan.message==='string' && plan.message.length<=600 &&
+      Object.keys(plan).every(key=>['action','message'].includes(key))?{...plan}:null;
+    if (plan.action==='outcomeQuery') {
+      const cap=context.outcomes;
+      if (!cap?.mapped || Object.keys(plan).some(key=>!['action','op','entity','metric','aggregation','limit','lowest','dates','selectors'].includes(key)) ||
+          !['summary','rank','compare','trend','dates','changes'].includes(plan.op) ||
+          !['all','rule','population','party'].includes(plan.entity) ||
+          !['summary','rules','assessedRules','failedRules','outcomes','failedOutcomes','invalidCount','score','failureRate','ruleRate','invalidRate'].includes(plan.metric) ||
+          !['minimum','maximum','average'].includes(plan.aggregation) ||
+          !Number.isInteger(plan.limit)||plan.limit<1||plan.limit>100||typeof plan.lowest!=='boolean' ||
+          !Array.isArray(plan.dates)||![0,2].includes(plan.dates.length)||new Set(plan.dates).size!==plan.dates.length||
+          !plan.dates.every(date=>cap.dates.includes(date)) || !Array.isArray(plan.selectors) ||
+          (plan.dates.length>0&&!['dates','changes'].includes(plan.op)) ||
+          (plan.op==='compare' ? plan.selectors.length!==2:plan.selectors.length!==0) ||
+          !plan.selectors.every(ids=>Array.isArray(ids)&&ids.length>0&&new Set(ids).size===ids.length&&
+            ids.every(id=>cap.groups[plan.entity]?.some(group=>group.id===id))) ||
+          (plan.metric==='summary' && plan.op!=='summary') ||
+          (plan.entity==='population'&&!cap.groups.population.length) || (plan.entity==='party'&&!cap.groups.party.length) ||
+          (plan.metric==='score'&&!cap.hasScores) ||
+          (['dates','trend','changes'].includes(plan.op)&&cap.dates.length<2) ||
+          (plan.op==='changes'&&(plan.entity!=='rule'||plan.metric!=='score')) ||
+          (plan.op==='compare'&&plan.selectors[0].some(id=>plan.selectors[1].includes(id)))) return null;
+      return {...plan,dates:[...plan.dates],selectors:plan.selectors.map(ids=>[...ids])};
+    }
+    if (plan.action==='outcomeRank') {
+      if (!context.outcomes || Object.keys(plan).some(key=>!['action','limit','lowest','aggregation'].includes(key)) ||
+          !Number.isInteger(plan.limit) || plan.limit<1 || plan.limit>100 ||
+          typeof plan.lowest!=='boolean' || !['minimum','maximum','average'].includes(plan.aggregation)) return null;
+      return {action:'outcomeRank',limit:plan.limit,lowest:plan.lowest,aggregation:plan.aggregation};
+    }
     if (plan.action==='clearDashboard') return Object.keys(plan).length===1?{action:'clearDashboard'}:null;
     if (plan.action==='customDashboard') {
       const fields=[...context.dimensions,...(context.dateFields||[])];
@@ -126,13 +374,30 @@ const reportAssistant = (() => {
         groups[0]===groups[1] || !groups.every(value=>context.groups[dimension]?.includes(value)))) return null;
     if (action==='comparePeriods' && (!Array.isArray(months) || ![0,2].includes(months.length) ||
         (months.length===2 && months[0]===months[1]) || !months.every(value=>context.months.includes(value)))) return null;
-    if (action==='rank' && (!dimension || !measure ||
+    if (action==='rank' && (context.outcomes || !dimension || !measure ||
         (months!==undefined && (!Array.isArray(months)||months.length!==3||!months.every(month=>context.months.includes(month)))) ||
         (plan.status!==undefined && !context.groups[plan.status]?.some(value=>/^(closed )?won$/.test(normalize(value)))))) return null;
     return {action,measure,dimension,chart,period,months,groups,status:plan.status,lowest:plan.lowest===true};
   }
   function execute(plan, context, rows, columns, current) {
     if(plan.action==='clearDashboard')return plan;
+    if(plan.action==='outcomeHelp')return plan;
+    if(plan.action==='outcomeQuery')return executeOutcome(plan,context.outcomes,current);
+    if (plan.action==='outcomeRank') {
+      let scopeCount=0, missingScores=0;
+      const entries=[];
+      for (const group of current.outcomeGroups) {
+        scopeCount+=group.outcomes.length;
+        const scored=group.outcomes.filter(item=>item.scoreValue!==null);
+        missingScores+=group.outcomes.length-scored.length;
+        if (!scored.length) continue;
+        const {value}=outcomeValue({...plan,metric:'score'},scored,current);
+        entries.push({label:group.label,ruleKey:group.ruleKey,value,outcomes:scored});
+      }
+      const direction=plan.lowest?1:-1;
+      entries.sort((a,b)=>direction*(a.value-b.value) || a.label.localeCompare(b.label) || a.ruleKey.localeCompare(b.ruleKey));
+      return {...plan,scopeCount,missingScores,totalRules:entries.length,entries:entries.slice(0,plan.limit)};
+    }
     if (plan.action==='customDashboard') {
       return {...plan,widgets:plan.widgets.map(widget=>{
         const measureIndex=widget.measure==='count'?-1:columns.indexOf(widget.measure);
@@ -214,5 +479,5 @@ const reportAssistant = (() => {
     }
     return result;
   }
-  return {plan,validate,execute};
+  return {plan,validate,execute,outcomeSuggestions,outcomeGroupId};
 })();

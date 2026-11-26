@@ -11,12 +11,15 @@ function byId(id) {
     focus(){},scrollIntoView(){},insertBefore(){},getBoundingClientRect(){return {left:0,right:100,top:0,bottom:40,width:100}},
     setPointerCapture(id){this.capturedPointer=id},hasPointerCapture(id){return this.capturedPointer===id},
     releasePointerCapture(){this.capturedPointer=null},
+    requestSubmit(){return this.submit({preventDefault(){}})},
     insertAdjacentHTML(_,content){this.innerHTML+=content}
   });
   return nodes.get(id);
 }
 const sessionValues=new Map();
-const ctx=vm.createContext({document:{getElementById:byId,createElement(){return {}}},location:{protocol:'file:'},
+const ctx=vm.createContext({document:{getElementById:byId,createElement(){return {
+  children:[],append(...children){this.children.push(...children)},addEventListener(event,fn){this[event]=fn}
+}}},location:{protocol:'file:'},
   sessionStorage:{getItem:key=>sessionValues.get(key)??null,setItem:(key,value)=>sessionValues.set(key,value)}});
 for(const name of ['profile','report-assistant','app']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../dist',name+'.js'),'utf8'),ctx);
@@ -447,5 +450,239 @@ for(const item of cases) {
   assert.deepEqual(JSON.parse(JSON.stringify(summary)),{
     rules:4,failed:3,populations:[['Retail',null,3,2],['Business',null,1,1],['',50000,1,1]]
   });
+  evaluate(`applyData({name:'ranking scores',source:'CSV file',
+    columns:['rule_name','rule_id','population','valids','invalids','reported_score','population_name','full_date'],
+    rows:[
+      ['Rule A','a',100,90,10,'80%','Retail','2026-10-01'],
+      ['Rule A','a',100,90,10,'0%','Business','2026-11-01'],
+      ['Rule B','b',100,90,10,'20','Retail','2026-10-01'],
+      ['Rule B','b',100,90,10,'80','Business','2026-11-01'],
+      ['Rule C','c',100,90,10,'20','Retail','2026-10-01'],
+      ['Rule D','d',100,90,10,'60','Retail','2026-10-01'],
+      ['Rule E','e',100,90,10,'','Retail','2026-10-01'],
+      ['Rule E','e',100,90,10,'unknown','Business','2026-11-01'],
+      ['Rule F','f',100,90,10,'90','Retail','2026-10-01'],
+      ['Rule A','other',100,90,10,'95','Retail','2026-10-01'],
+      ['Invalid counts','bad',100,90,20,'-50','Retail','2026-10-01']
+    ]})`);
+  evaluate('copilotConfigured=true');
+  let outcomeFetches=0;
+  ctx.fetch=async()=>{outcomeFetches++;throw Error('Supported outcome rankings must stay local')};
+  const askRanking=async question=>{
+    byId('assistantQuestion').value=question;
+    await byId('assistantForm').submit({preventDefault(){}});
+    return byId('assistantHistory').messages.at(-1);
+  };
+  const rankingButtons=reply=>reply.children.filter(child=>child.type==='button');
+  for (const question of [
+    'give me the top five rules with the lowest data quality reported scores',
+    'give me the top five rules with the lowest reported scores',
+    'show top 5 lowest scoring rules',
+    'Show the top five lowest-scoring rules',
+    'Show lowest scoring rules',
+    'show the top 5 rule_name by lowest reported_score'
+  ]) {
+    const reply=await askRanking(question);
+    assert.match(reply.textContent,/5 of 6 scored distinct rules.*lowest observed.*10 usable outcomes.*2 outcomes without numeric/);
+    assert.deepEqual(rankingButtons(reply).map(button=>button.textContent),[
+      '1. Rule A · a: 0','2. Rule B · b: 20','3. Rule C · c: 20','4. Rule D · d: 60','5. Rule F · f: 90'
+    ]);
+  }
+  const tenQuestion='give me top 10 lowest scoring rules';
+  ctx.testQuestion=tenQuestion;
+  assert.equal(evaluate('reportAssistant.validate(reportAssistant.plan(testQuestion,assistantContext()),assistantContext()).limit'),10);
+  assert.deepEqual(rankingButtons(await askRanking(tenQuestion)).map(button=>button.textContent),[
+    '1. Rule A · a: 0','2. Rule B · b: 20','3. Rule C · c: 20','4. Rule D · d: 60','5. Rule F · f: 90','6. Rule A · other: 95'
+  ]);
+  const boundary=await askRanking('Show the top two rules with the lowest reported scores');
+  assert.deepEqual(rankingButtons(boundary).map(button=>button.textContent),['1. Rule A · a: 0','2. Rule B · b: 20']);
+  rankingButtons(boundary)[0].click();
+  assert.equal(evaluate('view'),'Explore records');
+  assert.equal(evaluate('matchingRows().length'),2);
+  assert.equal(evaluate("matchingRows().every(row=>row[1]==='a')"),true);
+  evaluate("navigate('Dashboard')");
+  const averages=await askRanking('Show the top five rules with the lowest average reported scores');
+  assert.match(averages.textContent,/unweighted average/);
+  assert.deepEqual(rankingButtons(averages).map(button=>button.textContent),[
+    '1. Rule C · c: 20','2. Rule A · a: 40','3. Rule B · b: 50','4. Rule D · d: 60','5. Rule F · f: 90'
+  ]);
+  for (const question of [
+    'Show the top one rule with the highest reported score',
+    'Show the top one highest-scoring rule',
+    'Show highest scoring rule'
+  ]) {
+    const highest=await askRanking(question);
+    assert.match(highest.textContent,/highest observed/);
+    assert.deepEqual(rankingButtons(highest).map(button=>button.textContent),['1. Rule A · other: 95']);
+  }
+  const highestMinimum=await askRanking('Show the top one rule with the highest minimum reported score');
+  assert.deepEqual(rankingButtons(highestMinimum).map(button=>button.textContent),['1. Rule A · other: 95']);
+  for (const question of [
+    'Show the top twenty-five rules with the lowest reported scores',
+    'Show the top one hundred rules with the lowest reported scores',
+    'Show the top 100 rules with the lowest reported scores'
+  ]) assert.equal(rankingButtons(await askRanking(question)).length,6);
+  byId('outcome-groupFilter').change({target:{value:'Retail'}});
+  const scoped=await askRanking('Show the top five rules with the lowest reported scores');
+  assert.equal(rankingButtons(scoped)[0].textContent,'1. Rule B · b: 20');
+  rankingButtons(scoped)[0].click();
+  assert.equal(evaluate('matchingRows().length'),1);
+  assert.equal(evaluate("matchingRows()[0][6]"),'Retail');
+  evaluate("navigate('Dashboard');outcomeFilters={from:'2026-11-01',to:'2026-11-01',minScore:'50',maxScore:'90'};render()");
+  const dated=await askRanking('Show the top five rules with the lowest reported scores');
+  assert.deepEqual(rankingButtons(dated).map(button=>button.textContent),['1. Rule B · b: 80']);
+  assert.equal(evaluate("outcomeFilters.from"),'2026-11-01');
+  evaluate("outcomeFilters={ruleFilter:JSON.stringify(['key','a'])};render()");
+  assert.equal(rankingButtons(await askRanking('Show the top five rules with the lowest reported scores')).length,1);
+  evaluate("outcomeFilters={ruleFilter:'missing'};render()");
+  assert.match((await askRanking('Show the top five rules with the lowest reported scores')).textContent,/no usable rule outcomes.*active filters/);
+  evaluate("outcomeFilters={ruleFilter:JSON.stringify(['key','e'])};render()");
+  assert.match((await askRanking('Show the top five rules with the lowest reported scores')).textContent,/no numeric supplied reported scores.*not substituted/);
+  assert.equal(outcomeFetches,0);
+  evaluate("copilotConfigured=false;outcomeFilters={};render()");
+  for (const question of [
+    'Show the top 0 rules with the lowest reported scores',
+    'Show the top 101 rules with the lowest reported scores',
+    'Show the top -5 rules with the lowest reported scores',
+    'Show the top 1.5 rules with the lowest reported scores',
+    'Show the top five rules with the lowest reported scores for November 2026',
+    'Show only failed rules with the lowest reported scores',
+    'Show the top five rules with the lowest weighted average reported scores'
+  ]) {
+    const reply=await askRanking(question);
+    assert.match(reply.textContent,/dashboard filters/);
+    assert.doesNotMatch(reply.textContent,/quarter/);
+    assert.equal(rankingButtons(reply).length,0);
+    assert.equal(evaluate('view'),'Data quality dashboard');
+  }
+  assert.equal(evaluate(`reportAssistant.validate({action:'rank',measure:'reported_score',dimension:'rule_name'},assistantContext())`),null);
+  evaluate(`applyData({name:'stewardship',source:'CSV file',
+    columns:['rule_name','rule_id','population_name','data_domain','full_date','population','valids','invalids','score'],
+    rows:[
+      ['Email','a','Retail','NP','2026-01-01',100,90,10,'90'],
+      ['Email','a','Retail','NP','2026-01-02',100,80,20,'80'],
+      ['Consent','b','Retail','NP','2026-01-01',100,100,0,'100'],
+      ['Consent','b','Retail','NP','2026-01-02',100,90,10,'90'],
+      ['Email','a','Business','ORG','2026-01-01',100,95,5,'95'],
+      ['Email','a','Business','ORG','2026-01-02',100,95,5,'95'],
+      ['Consent','b','Business','ORG','2026-01-01',100,100,0,''],
+      ['Consent','b','Business','ORG','2026-01-02',100,100,0,'100'],
+      ['Unassessed','c','Retail','NP','2026-01-01',100,0,0,''],
+      ['Invalid counts','bad','Retail','NP','2026-01-01',100,100,10,'0']
+    ]})`);
+  assert.match(byId('assistantSuggestions').innerHTML,/highest failure rate.*domain.*trend.*latest two/);
+  evaluate('copilotConfigured=true');
+  const summaryReply=await askRanking('Show outcome summary');
+  assert.deepEqual(rankingButtons(summaryReply).map(button=>button.textContent),[
+    '1. Distinct rules: 3','2. Assessed distinct rules: 2','3. Failed distinct rules: 2',
+    '4. Reported outcomes: 9','5. Outcomes with invalid records: 5'
+  ]);
+  for (const question of ['which population has the highest failure rate','Which segment has the greatest failure percentage?']) {
+    const before=evaluate('JSON.stringify(outcomeFilters)');
+    const clarification=await askRanking(question);
+    assert.match(clarification.textContent,/Does "failure rate" mean/);
+    assert.equal(rankingButtons(clarification).length,2);
+    assert.equal(evaluate('JSON.stringify(outcomeFilters)'),before);
+    const reply=await askRanking('I mean rule failure rate');
+    assert.match(reply.textContent,/Failed distinct rules \/ assessed distinct rules/);
+    assert.deepEqual(rankingButtons(reply).map(button=>button.textContent),['1. Retail · NP: 100% (2 / 2)']);
+    rankingButtons(reply)[0].click();
+    assert.equal(evaluate('matchingRows().length'),4);
+    assert.equal(evaluate("matchingRows().every(row=>row[2]==='Retail')"),true);
+    evaluate("navigate('Dashboard')");
+  }
+  const clarification=await askRanking('which population has the highest failure rate');
+  await rankingButtons(clarification)[1].click();
+  assert.deepEqual(rankingButtons(byId('assistantHistory').messages.at(-1)).map(button=>button.textContent),[
+    '1. Retail · NP: 20% (20 / 100)'
+  ]);
+  const domainRanking=await askRanking('Which domain has the most failed rules?');
+  assert.deepEqual(rankingButtons(domainRanking).map(button=>button.textContent),['1. NP: 2']);
+  const counts=await askRanking('How many outcomes have invalid records?');
+  assert.deepEqual(rankingButtons(counts).map(button=>button.textContent),['1. Outcomes with invalid records: 5']);
+  const groups=await askRanking('Compare populations Retail versus Business by average score');
+  assert.match(groups.textContent,/Difference \(second minus first\): 6\.666/);
+  assert.equal(rankingButtons(groups)[0].textContent,'1. Retail · NP: 90');
+  const trend=await askRanking('Show average score trend by reporting date');
+  assert.deepEqual(rankingButtons(trend).map(button=>button.textContent),['1. 2026-01-01: 95','2. 2026-01-02: 91.25']);
+  const failedTrend=await askRanking('Show failed rules trend by reporting date');
+  assert.deepEqual(rankingButtons(failedTrend).map(button=>button.textContent),['1. 2026-01-01: 1','2. 2026-01-02: 2']);
+  const validPlan=evaluate("reportAssistant.plan('Show failed rules trend by reporting date',assistantContext())");
+  ctx.invalidOutcomePlan={...validPlan,limit:101};
+  assert.equal(evaluate('reportAssistant.validate(invalidOutcomePlan,assistantContext())'),null);
+  ctx.invalidOutcomePlan={...validPlan,dates:['2026-01-01','2026-01-02']};
+  assert.equal(evaluate('reportAssistant.validate(invalidOutcomePlan,assistantContext())'),null);
+  for (const question of [
+    'Compare average scores between the latest two reporting dates',
+    'Compare average scores between 2026-01-01 and 2026-01-02'
+  ]) {
+    const comparison=await askRanking(question);
+    assert.match(comparison.textContent,/Difference \(second minus first\): -3\.75 score units/);
+    assert.deepEqual(rankingButtons(comparison).map(button=>button.textContent),['1. 2026-01-01: 95','2. 2026-01-02: 91.25']);
+  }
+  const changes=await askRanking('Which rules deteriorated most between the latest two reporting dates?');
+  assert.deepEqual(rankingButtons(changes).map(button=>button.textContent),[
+    '1. Consent · b: -5 (100 → 95)','2. Email · a: -5 (92.5 → 87.5)'
+  ]);
+  rankingButtons(changes)[0].click();
+  assert.equal(evaluate('matchingRows().length'),3);
+  evaluate("navigate('Dashboard')");
+  assert.match((await askRanking('Which rules improved most between the latest two reporting dates?')).textContent,/No comparable values.*improvement/);
+  assert.match((await askRanking('Compare average scores between 2026-01-01 and 2026-02-01')).textContent,/unavailable dates are not substituted/);
+  assert.match((await askRanking('Compare population Retail scores between 2026-01-01 and 2026-01-02')).textContent,/dashboard filters/);
+  assert.match((await askRanking('Show top five lowest scoring rules by population')).textContent,/Nested rankings are not supported/);
+  byId('outcome-from').change({target:{value:'2026-01-02'}});
+  assert.match((await askRanking('Show average score trend by reporting date')).textContent,/at least two reporting dates/);
+  const filtered=await askRanking('Which population has the highest rule failure rate?');
+  assert.deepEqual(rankingButtons(filtered).map(button=>button.textContent),['1. Retail · NP: 100% (2 / 2)']);
+  const staleClarification=await askRanking('Which population has the highest failure rate?');
+  assert.ok(evaluate('pendingOutcomeQuestion'));
+  await askRanking('Show outcome summary');
+  assert.equal(evaluate('pendingOutcomeQuestion'),null);
+  await rankingButtons(staleClarification)[0].click();
+  assert.match(byId('assistantHistory').messages.at(-1).textContent,/no longer active/);
+  await askRanking('Which population has the highest failure rate?');
+  assert.match((await askRanking('cancel')).textContent,/Clarification cancelled/);
+  assert.equal(evaluate('pendingOutcomeQuestion'),null);
+  evaluate("outcomeFilters={ruleFilter:'missing'};render()");
+  const emptyScope=await askRanking('Which population has the highest failure rate?');
+  assert.match(emptyScope.textContent,/no usable rule outcomes/);
+  assert.equal(rankingButtons(emptyScope).length,0);
+  evaluate('outcomeFilters={};render()');
+  await askRanking('Which population has the highest failure rate?');
+  evaluate('applyData(dataset)');
+  assert.equal(evaluate('pendingOutcomeQuestion'),null);
+  await askRanking('Which population has the highest failure rate?');
+  byId('assistantClear').click();
+  assert.equal(evaluate('pendingOutcomeQuestion'),null);
+  evaluate(`applyData({...dataset,rows:dataset.rows.concat([['Email','a','Retail','ORG','2026-01-01',100,70,30,'70']])})`);
+  const ambiguous=await askRanking('Compare populations Retail versus Business by average score');
+  assert.match(ambiguous.textContent,/multiple domains/);
+  const choices=rankingButtons(ambiguous);
+  const npChoice=choices.find(button=>button.textContent.endsWith('Retail · NP'));
+  assert.ok(npChoice);
+  await npChoice.click();
+  assert.equal(rankingButtons(byId('assistantHistory').messages.at(-1))[0].textContent,'1. Retail · NP: 90');
+  const sameName=await askRanking('Compare populations Retail NP versus Retail ORG by average score');
+  assert.deepEqual(rankingButtons(sameName).map(button=>button.textContent),['1. Retail · NP: 90','2. Retail · ORG: 70']);
+  await askRanking('Which population has the highest failure rate?');
+  evaluate('activateWorkspace({},false)');
+  assert.equal(evaluate('pendingOutcomeQuestion'),null);
+  assert.equal(byId('assistantExamples').hidden,true);
+  evaluate(`applyData({name:'no scores',columns:['rule','population','valid','invalid'],rows:[['Email',100,90,10]]})`);
+  assert.match((await askRanking('Show the top five rules with the lowest reported scores')).textContent,/no numeric supplied reported scores/);
+  assert.doesNotMatch(byId('assistantSuggestions').innerHTML,/scoring|population|domain|trend|dates/);
+  assert.match((await askRanking('Which population has the highest rule failure rate?')).textContent,/no usable population names/);
+  assert.match((await askRanking('Show failed rules trend by reporting date')).textContent,/at least two usable reporting dates/);
+  evaluate(`applyData({name:'day-first',columns:['rule','population','valid','invalid','score','full_date'],rows:[
+    ['Email',100,80,20,'80%','01-01-2026'],['Email',100,90,10,'90%','02-01-2026'],['Email',100,90,10,'95%','']
+  ]})`);
+  const dayFirst=await askRanking('Show average score trend by reporting date');
+  assert.deepEqual(rankingButtons(dayFirst).map(button=>button.textContent),['1. 2026-01-01: 80','2. 2026-01-02: 90']);
+  assert.match(dayFirst.textContent,/1 outcomes without usable dates excluded/);
+  evaluate("applyData({...dataset,rows:dataset.rows.map((row,index)=>row.map((value,column)=>index===1&&column===4?'':value))})");
+  assert.doesNotMatch(byId('assistantSuggestions').innerHTML,/average score trend|Compare average scores|deteriorated/);
+  assert.match((await askRanking('Compare average scores between the latest two reporting dates')).textContent,/two reporting dates need comparable values/);
+  assert.equal(outcomeFetches,0);
   console.log('Passed 100 distinct analytical questions and report integration checks.');
 })().catch(error=>{console.error(error);process.exitCode=1});

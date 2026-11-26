@@ -89,6 +89,36 @@ RelatoVue also accepts `dimension,rule,passed,failed` and derives each row's pop
 
 Ask questions such as **Which account won the maximum revenue for the quarter ending April 2026?** or **Which quality rules failed?** The assistant can change the report and keep drill-through available. Ask RelatoVue or configured Copilot to create a custom dashboard for an in-app report with up to six charts. Specify measures, fields to group by, sum/average/count, and bar, column, line, donut, or table visualizations; follow-up requests can add, replace, or remove charts. Chart selections drill through to matching source rows. The built-in planner works offline for supported requests. An optional model proposes a bounded report plan that RelatoVue validates and calculates locally.
 
+For data-quality outcomes, try **Show the top five rules with the lowest reported scores** or **Show the top five rules with the lowest average reported scores**. Rankings return distinct rules (using rule keys when mapped), not individual outcome rows. Lowest-score requests default to each rule's lowest observed supplied score; highest-score requests default to its highest observed score. Explicit minimum, maximum and unweighted average bases are supported. With no requested count, the default is five rules, or one for a singular-rule question. Counts must be whole numbers from 1 to 100. Ties are ordered by rule name, then rule key, to keep the requested limit.
+
+Equivalent wording such as **Give me top 10 lowest scoring rules**, **Show top 5 lowest-scoring rules**, and **Show highest scoring rule** is supported.
+
+These rankings run locally, even when an optional provider is configured, and respect the current dashboard filters. Set population, domain, date and score restrictions in the dashboard before asking; requests with unsupported scope or aggregation get guidance instead of silently ignoring those restrictions. Select a ranked rule in chat to explore/export its scored source rows. Missing/non-numeric scores are excluded and reported, supplied score scales are preserved, and pass rates are not substituted. Average means an unweighted mean of the supplied outcome scores, not a population-weighted rate; populations may overlap. The offline planner supports bounded question patterns, not arbitrary conversation.
+
+### Stewardship questions
+
+Open **Questions for this file** inside Ask RelatoVue for clickable examples based on usable mapped fields in the loaded source. The local outcome assistant understands shared question families, including:
+
+| Question | Answer |
+| --- | --- |
+| Show outcome summary | Distinct rules, assessed/failed rules, outcomes, and outcomes with invalid records. |
+| Which rules have the largest invalid counts? | Rules ranked by the largest invalid count in one outcome, not summed impacted records. |
+| Which population has the highest failure rate? | A clarification before calculating either supported failure-rate definition. |
+| Which domain has the most failed rules? | Distinct failed-rule counts by domain. |
+| Compare populations Retail versus Business by average score | Unweighted supplied-score averages for the two named populations and second-minus-first difference. Use your file's actual names. |
+| Show average score trend by reporting date | Chronologically ordered supplied-score averages with source-row drill-through. |
+| Show failed rules trend by reporting date | Distinct failed-rule counts at each reporting date. |
+| Compare average scores between the latest two reporting dates | Values on the latest two dates available after dashboard filters, plus their difference. |
+| Which rules deteriorated most between the latest two reporting dates? | Rules with negative score changes, ordered by largest deterioration; "improved" selects positive changes. |
+
+For **failure rate**, choose **Rule failure proportion** (distinct failed rules divided by distinct assessed rules) or **Worst outcome invalid rate** (the largest individual outcome's invalid / (valid + invalid) rate within each group). A rule is assessed when an included outcome has a positive valid-plus-invalid count, and fails if any included outcome has invalid records. Unassessed outcomes are excluded from rate calculations. Neither definition is a pooled, unique-record failure rate across overlapping populations or rules. Respond by clicking a clarification choice, typing its label/number, or saying "I mean rule failure rate" / "invalid rate". Type **cancel** to cancel a pending clarification. Loading data, switching workspace/mode/mapping, or asking an unrelated question clears it; outdated choice buttons cannot apply to a newer question.
+
+Population identities include their domain when available; ambiguous names prompt a choice. Comparisons require exactly two named populations or domains. Trends need at least two usable reporting dates. Date comparisons accept two loaded ISO dates (for example **Compare average scores between 2026-11-07 and 2026-11-14**) or default to the latest two reporting dates within the current filters, not the computer clock. Score trends/date comparisons default to a labelled unweighted average; missing scores/dates are excluded explicitly and unavailable dates are not substituted. Score differences use the supplied score units; rate differences use percentage points.
+
+Apply population/domain/date/score restrictions with dashboard filters before asking time questions or rankings within a single group. Nested per-population rule rankings, calendar-quarter interpretation, monthly date arithmetic, population-weighted scores, and unique impacted-record totals are outside this catalogue. Rankings keep the requested top-N limit (1-100), explaining equal-value ordering; other lists show at most 100 entries with an explicit truncation message. The catalogue remains stable during filtering, while answers use the active scope. This adds no provider requirements or startup steps and does not change dashboard calculations.
+
+### Optional AI providers
+
 Type **connect to Gemini**, **connect to Claude**, **connect to Grok**, **connect to OpenAI**, **connect to Copilot Studio**, **connect to Ollama**, or **connect to local agent**. Follow the prompts, restart the server, then type **check** and the provider name.
 
 | Provider | Server environment |

@@ -37,6 +37,7 @@ let dataset = null, view = 'Start', page = 0, search = '', segment = null, windo
 let measure, dimension, dateField, schema, sources = [];
 let assistantSetup = null, externalProvider = null;
 let assistantFilter = null, assistantVersion = 0, modelEnabled = false, copilotConfigured = false, previousAssistantPlan = null, assistantAscending = false;
+let pendingOutcomeQuestion = null;
 let profileSettings = {}, referenceFile = null, referenceRequest = 0;
 let customReport = null;
 let outcomeMapping = {};
@@ -79,6 +80,7 @@ function applyData(next) {
   assistantFilter = null;
   assistantAscending = false;
   previousAssistantPlan = null;
+  pendingOutcomeQuestion = null;
   customReport = null;
   byId('assistantHistory').replaceChildren();
   byId('assistantAnswer').textContent = '';
@@ -606,6 +608,7 @@ function renderOutcomeMapping(root,mapped) {
       return;
     }
     outcomeMapping = next;
+    pendingOutcomeQuestion = null;
     outcomeFilters = {};
     render();
     byId('outcome-ruleFilter').focus();
@@ -1258,6 +1261,7 @@ function dashboard() {
   listen('heroExplore',()=>navigate('Explore records'));
   listen('datasetMode',event=>{
     datasetMode=event.target.value;
+    pendingOutcomeQuestion=null;
     windowSize='all';
     assistantFilter=null;
     assistantAscending=false;
@@ -1392,6 +1396,11 @@ function render() {
   byId('badge').textContent=dataset?.source || 'No source loaded';
   byId('assistantPanel').hidden = false;
   byId('assistantClear').hidden = !assistantFilter && windowSize==='all';
+  const questions=reportAssistant.outcomeSuggestions(assistantOutcomeCapabilities());
+  byId('assistantExamples').hidden=!questions.length;
+  byId('assistantSuggestions').innerHTML=questions.map((question,index)=>
+    '<button type="button" class="btn chat-ranking" id="assistant-example-'+index+'">'+html(question)+'</button>').join('');
+  questions.forEach((question,index)=>listen('assistant-example-'+index,()=>askAssistantQuestion(question)));
   byId('replace').hidden = !dataset || view === 'Start';
   ({Start:start,Dashboard:dashboard,'Raw data dashboard':dashboard,'Data quality dashboard':dashboard,
     'Aggregate data dashboard':dashboard,'Custom report':customReportView,'Explore records':explore})[view]();
@@ -1474,6 +1483,26 @@ async function readFlatFile(file) {
   const result = parseFile(raw,delimiter);
   return {...result,name:file.name,source:delimiter==='\t'?'TSV file':'CSV file'};
 }
+function assistantOutcomeCapabilities() {
+  if (!dataset || reportMode()!=='outcomes') return undefined;
+  const derived=derivePopulation();
+  const mapped=dataProfile.validOutcomeMapping(outcomeMapping,derived);
+  const results=mapped?dataProfile.readOutcomes(dataset.rows,outcomeMapping,derived).results:[];
+  const groups=Object.fromEntries(['population','party'].map(entity=>[entity,
+    dataProfile.summarizeOutcomes(results,entity).populations.filter(group=>group.label).map(group=>({
+      id:reportAssistant.outcomeGroupId(group),name:group.label,label:outcomeGroupLabel(group),
+      hasScores:group.outcomes.some(item=>item.scoreValue!==null)
+    }))]));
+  return {mapped,rule:dataset.columns[outcomeMapping.rule],score:dataset.columns[outcomeMapping.score],
+    hasScores:results.some(item=>item.scoreValue!==null),hasAssessed:results.some(item=>item.valid+item.invalid>0),
+    hasOutcomes:results.length>0,groups,
+    scoreDates:[...new Set(results.filter(item=>item.scoreValue!==null).map(item=>item.date).filter(Boolean))].sort(),
+    dates:[...new Set(results.map(item=>item.date).filter(Boolean))].sort(),pending:pendingOutcomeQuestion};
+}
+function askAssistantQuestion(question) {
+  byId('assistantQuestion').value=question;
+  return byId('assistantForm').requestSubmit();
+}
 function assistantContext() {
   const measures = schema.filter(field=>field.numeric).map(field=>field.name);
   const dimensions = schema.filter(field=>!field.date).map(field=>field.name);
@@ -1482,10 +1511,42 @@ function assistantContext() {
   for (const field of schema.filter(item=>item.category)) {
     groups[field.name] = [...new Set(dataset.rows.filter(row=>!blank(row[field.index])).map(row=>String(row[field.index])))];
   }
-  return {measures,dimensions,dateFields,groups,months:dateKeys(),previous:previousAssistantPlan};
+  const outcomes=assistantOutcomeCapabilities();
+  return {measures,dimensions,dateFields,groups,months:dateKeys(),previous:previousAssistantPlan,outcomes};
 }
 function applyAssistantResult(result) {
   const mode = reportMode();
+  if (result.action==='outcomeHelp' || result.action==='outcomeClarify') return result.message;
+  if (result.action==='outcomeQuery') {
+    const labels={summary:'Outcome summary',rules:'Distinct rules',assessedRules:'Assessed distinct rules',failedRules:'Failed distinct rules',
+      outcomes:'Reported outcomes',failedOutcomes:'Outcomes with invalid records',invalidCount:'Largest invalid count in one outcome',
+      ruleRate:'Failed distinct rules / assessed distinct rules',invalidRate:'Worst individual outcome invalid / (valid + invalid) rate',
+      score:({minimum:'Lowest observed',maximum:'Highest observed',average:'Unweighted average'}[result.aggregation])+' supplied score'};
+    result.metricLabel=labels[result.metric];
+    if (result.op==='summary') result.entries.forEach(entry=>{entry.label=labels[entry.label];});
+    if (!result.entries.length) return 'No comparable values'+(result.op==='changes'?' with the requested improvement/deterioration':'')+
+      ' in the active scope. Missing scores and unassessed rates are not replaced with zero.';
+    const differences=result.difference===undefined?'':' Difference (second minus first): '+
+      scoreNumber.format(result.difference*(result.metric.endsWith('Rate')?100:1))+
+      (result.metric.endsWith('Rate')?' percentage points':result.metric==='score'?' score units':'')+'.';
+    return result.metricLabel+' · '+number.format(result.scopeCount)+' usable outcomes in the current dashboard scope; active filters apply. '+
+      (['dates','changes'].includes(result.op)?'Reporting dates: '+result.dates.join(' to ')+
+        ' ('+result.analyzedCount+' outcomes on these dates). ':'')+
+      (result.op==='trend'?'Reporting dates are ordered chronologically. ':'')+
+      (result.op==='rank'?'Showing '+result.entries.length+' of '+result.totalGroups+' groups, '+(result.lowest?'lowest':'highest')+' first. ':'')+
+      (result.op!=='rank' && result.entries.length<result.totalGroups?'Showing '+result.entries.length+' of '+result.totalGroups+' matching entries. ':'')+
+      (result.boundaryTies>1?result.boundaryTies+' groups tie at the displayed boundary. ':'')+
+      (result.missingScores?result.missingScores+' outcomes without numeric scores excluded. ':'')+
+      (result.missingDates?result.missingDates+' outcomes without usable dates excluded. ':'')+
+      (result.missingGroups?result.missingGroups+' outcomes without group names excluded. ':'')+
+      (result.unassessedOutcomes?result.unassessedOutcomes+' unassessed outcomes excluded from rate calculations. ':'')+
+      (result.metric==='ruleRate'?'A rule is assessed when valid + invalid is positive, and fails if any included outcome has invalid records. ':'')+
+      (result.metric==='invalidRate'?'Each group uses its worst assessed outcome; records are not pooled. ':'')+
+      (result.metric==='score'?'Scores retain their supplied scale'+(result.aggregation==='average'?'; averages are unweighted':'')+'. ':'')+
+      (['invalidCount','ruleRate','invalidRate'].includes(result.metric)?'Overlapping rules/populations are not unique impacted records. ':'')+
+      (['rank','changes'].includes(result.op)?'Equal ranked values use label, then rule-key ordering.':'')+
+      differences+' Select an entry to explore its supporting source rows.';
+  }
   if(result.action==='clearDashboard'){
     customReport=null;
     previousAssistantPlan=null;
@@ -1503,9 +1564,20 @@ function applyAssistantResult(result) {
       (result.widgets.length===1?'':'s')+'. Select a chart item to inspect its records.';
   }
   if (mode==='outcomes') {
-    if (result.action!=='explain' && result.action!=='quality') return 'Use the outcome filters and breakdown on the dashboard to compare reported results.';
     const derived = derivePopulation();
     if (!dataProfile.validOutcomeMapping(outcomeMapping,derived)) return 'Map the rule name and count columns first.';
+    if (result.action==='outcomeRank') {
+      if (!result.scopeCount) return 'There are no usable rule outcomes in the current dashboard scope. Review the active filters.';
+      if (!result.entries.length) return 'There are no numeric supplied reported scores in the current dashboard scope. Calculated pass rates are not substituted.';
+      const basis={minimum:'lowest observed',maximum:'highest observed',average:'unweighted average'}[result.aggregation];
+      return 'Showing '+number.format(result.entries.length)+' of '+number.format(result.totalRules)+' scored distinct rules, '+
+        (result.lowest?'lowest':'highest')+' first, by '+basis+' reported score per rule. '+
+        'Using '+number.format(result.scopeCount)+' usable outcomes in the current dashboard scope, including active filters. '+
+        (result.missingScores?number.format(result.missingScores)+' outcomes without numeric reported scores were excluded. ':'')+
+        'Scores keep their supplied scale; they are not summed. Equal scores are ordered by rule name, then rule key. '+
+        'Select a rule below to inspect its scored source rows.';
+    }
+    if (result.action!=='explain' && result.action!=='quality') return 'Use the outcome filters and breakdown on the dashboard to compare reported results.';
     const results = filterOutcomeRows(dataProfile.readOutcomes(scopedRows(),outcomeMapping,derived).results,outcomeFilters);
     if (!results.length) return 'There are no usable rule outcomes in the current report scope.';
     const {rules,failed} = dataProfile.summarizeOutcomes(results);
@@ -1586,15 +1658,43 @@ listen('assistantClear',()=>{
   assistantVersion++;
   assistantFilter=null;
   assistantAscending=false;
+  pendingOutcomeQuestion=null;
   windowSize='all';
   byId('assistantAnswer').textContent='Assistant scope cleared.';
   render();
 });
-function chatMessage(role,text) {
+function chatMessage(role,text,ranking) {
   const log=byId('assistantHistory');
   const entry=document.createElement('p');
   entry.className=role==='You'?'chat-user':'chat-answer';
   entry.textContent=role+' · '+text;
+  if (['outcomeRank','outcomeQuery'].includes(ranking?.action)) ranking.entries.forEach((item,index)=>{
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='btn chat-ranking';
+    const label=item.label+(item.ruleKey && !item.label.endsWith(' · '+item.ruleKey)?' · '+item.ruleKey:'');
+    const rate=ranking.metric?.endsWith('Rate');
+    button.textContent=(index+1)+'. '+label+': '+scoreNumber.format(item.value*(rate?100:1))+(rate?'%':'')+
+      (item.denominator!==undefined?' ('+item.numerator+' / '+item.denominator+')':'')+
+      (item.before!==undefined?' ('+scoreNumber.format(item.before)+' → '+scoreNumber.format(item.after)+')':'');
+    const rows=new Set(item.outcomes.map(outcome=>outcome.row));
+    button.addEventListener('click',()=>drill(label+' · '+(ranking.action==='outcomeRank'?'scored outcomes':ranking.metricLabel),row=>rows.has(row)));
+    entry.append(button);
+  });
+  if (ranking?.action==='outcomeClarify') ranking.choices.forEach((choice,index)=>{
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='btn chat-ranking';
+    button.textContent=(index+1)+'. '+choice.label;
+    button.addEventListener('click',()=>{
+      if (pendingOutcomeQuestion!==ranking) {
+        chatMessage('RelatoVue','This clarification is no longer active. Ask the original question again.');
+        return;
+      }
+      return askAssistantQuestion(String(index+1));
+    });
+    entry.append(button);
+  });
   log.append(entry);
   log.scrollTop=log.scrollHeight;
 }
@@ -1704,27 +1804,35 @@ listen('assistantForm',async event=>{
   event.preventDefault();
   const question=byId('assistantQuestion').value.trim();
   if(!question) return;
+  const cancelOutcome=!!pendingOutcomeQuestion && /^(cancel|never mind|nevermind|stop)$/i.test(question);
   const setupCommand=/^(connect\s+to|check|test|next|done|ready|back|repeat|cancel|exit|stop|verify)\b/i.test(question);
+  if (setupCommand) pendingOutcomeQuestion=null;
   if(!assistantSetup||setupCommand) chatMessage('You',question);
   byId('assistantQuestion').value='';
   const version=++assistantVersion, startingView=view;
   byId('assistantAnswer').textContent='';
+  if (cancelOutcome) {
+    pendingOutcomeQuestion=null;
+    chatMessage('RelatoVue','Clarification cancelled. The report was left as it was.');
+    return;
+  }
   if(await handleAssistantSetup(question) || version!==assistantVersion) return;
   if(!dataset) {
     chatMessage('RelatoVue','Load a dataset to ask analytical questions. To configure an agent, type “connect to Copilot Studio” or “connect to Ollama”.');
     return;
   }
   const context=assistantContext();
+  pendingOutcomeQuestion=null;
   const answer=byId('assistantAnswer');
   const local=reportAssistant.validate(reportAssistant.plan(question,context),context);
   let plan=local;
   let mode='Report engine';
   let modelUnavailable=false;
   const blocked=/\b(delete|drop|truncate|password|credentials|insert|execute sql|update the database|send|upload|export all)\b/i.test(question);
-  if (!blocked && (copilotConfigured || (!plan && (modelEnabled || externalProvider)))) {
+  if (!blocked && !local?.action.startsWith('outcome') && (copilotConfigured || (!plan && (modelEnabled || externalProvider)))) {
     answer.textContent=copilotConfigured?'Asking Microsoft Copilot…':'Interpreting the question with '+(providerNames[externalProvider]||'Ollama')+'…';
     try {
-      const {groups,previous,...metadata}=context;
+      const {groups,previous,outcomes,...metadata}=context;
       const statusFields=Object.keys(groups).filter(key=>/^(stage|status|outcome)$/i.test(key) &&
         groups[key].some(value=>/^(closed )?won$/i.test(value.trim())));
       const response=await fetch('/api/assistant/plan',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -1748,17 +1856,27 @@ listen('assistantForm',async event=>{
     } catch {modelUnavailable=true;}
   }
   if(version!==assistantVersion||view!==startingView) return;
-  const result=plan&&reportAssistant.execute(plan,context,dataset.rows,dataset.columns,{measure,dimension,dateField,numeric,month:dateMonth});
+  const outcomeRows=plan?.action.startsWith('outcome') && context.outcomes.mapped?
+    filterOutcomeRows(dataProfile.readOutcomes(scopedRows(),outcomeMapping,derivePopulation()).results,outcomeFilters):[];
+  const outcomeGroups=plan?.action==='outcomeRank'?dataProfile.summarizeOutcomes(outcomeRows,'rule').populations:[];
+  const result=plan&&reportAssistant.execute(plan,context,dataset.rows,dataset.columns,{
+    measure,dimension,dateField,numeric,month:dateMonth,outcomeGroups,outcomeRows,
+    summarizeOutcomes:dataProfile.summarizeOutcomes,labelOutcomeGroup:outcomeGroupLabel
+  });
+  if (result?.action==='outcomeClarify') pendingOutcomeQuestion=result;
   if(result?.action==='customDashboard') {
     previousAssistantPlan=customPlan(result);
   } else if(result?.action==='clearDashboard') previousAssistantPlan=null;
-  else if (result) previousAssistantPlan={action:plan.action,measure:plan.measure,dimension:plan.dimension,chart:plan.chart};
+  else if (result) previousAssistantPlan=result.action.startsWith('outcome')?null:
+    {action:plan.action,measure:plan.measure,dimension:plan.dimension,chart:plan.chart};
   if (copilotConfigured && modelUnavailable) byId('assistantProvider').textContent='Microsoft Copilot unavailable · Report engine';
   const reply=result?mode+' · '+applyAssistantResult(result):
     (modelUnavailable?'The configured assistant provider is unavailable. ':'')+
-    'I couldn’t match that question to the available data and dates. For a quarter, name its ending month and make sure all three months are loaded. The report was left as it was.';
+    (context.outcomes?'I couldn’t match that outcome question. Open "Questions for this file" for supported summaries, rankings, comparisons and time analysis. '+
+      'Set population, domain, date and score scope using the dashboard filters. Rankings accept 1 to 100 groups. The report was left as it was.':
+      'I couldn’t match that question to the available data and dates. For a quarter, name its ending month and make sure all three months are loaded. The report was left as it was.');
   answer.textContent='';
-  chatMessage('RelatoVue',reply);
+  chatMessage('RelatoVue',reply,result);
 },'submit');
 listen('replace',chooseFile);
 listen('upload',e=>{
@@ -1820,6 +1938,7 @@ function activateWorkspace(settings,signedIn=true) {
   assistantFilter=null;
   assistantSetup=null;
   previousAssistantPlan=null;
+  pendingOutcomeQuestion=null;
   assistantAscending=false;
   profileSettings={};
   outcomeMapping={};

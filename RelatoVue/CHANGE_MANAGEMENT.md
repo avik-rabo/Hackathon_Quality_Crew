@@ -266,3 +266,114 @@ Test mouse and keyboard reorder, persistence, cancelled and external drags, resp
 - No calculations, backend behavior, provider connections or setup requirements changed in this phase. No commit was created. The user's additional sample file was left untouched.
 
 **Rollback:** restore the previous tab rendering, event handlers, styling, tests, and documentation together. No workspace or data migration is needed.
+
+## Phase 10 — Ask RelatoVue outcome score rankings
+
+**Status: approved by user and implemented.** The user selected lowest observed reported score per rule as the default for lowest-score rankings and approved the targeted fix before code changes.
+
+### Observed problem
+
+Reproduced against the user's expanded population CSV (1,280 outcomes, 20 distinct rules):
+
+- "give me the top five rules with the lowest reported scores" produces no local plan.
+- Adding "data quality" produces a generic quality summary instead of a ranking because that intent takes precedence.
+- Using exact column names produces a rank plan, but the generic executor sums scores and returns only the extreme group/ties; the outcomes view then rejects that action. It cannot correctly answer top-five outcome score questions.
+- The generic unmatched-question reply suggests quarter/date repairs even when the question has no date restriction.
+
+The offline assistant is a bounded, pattern-based planner, not a general-purpose conversational model. This proposal improves supported outcome analytics; it does not activate or replace any optional AI provider.
+
+### Approved code-level changes
+
+- `dist/report-assistant.js`: recognize outcome-specific ranking intent before the generic quality summary; resolve natural aliases through mapped outcome fields; support explicit top-N values in digits/common number words, direction and an explicit score aggregation. Keep generic raw-data ranking behavior unchanged.
+- `dist/app.js`: supply local outcome capability metadata and execute/render outcome rankings through existing parsed outcomes, active filters, supplied score parsing and record drill-through. Return the ranked rules with their score basis and scope, rather than summing scores or redirecting to a generic summary.
+- Rank distinct rules using their rule key where available. Lowest-score requests default to the lowest observed supplied score per rule; highest-score requests use the highest observed supplied score. Explicit minimum, maximum and unweighted average bases are supported. Do not silently substitute calculated pass rates, sum scores, or imply that overlapping populations are disjoint.
+- Exclude missing/non-numeric scores explicitly; explain no-score and empty-filter cases. Use deterministic rule-label ordering to resolve equal boundary scores for an exact top-N list, and identify that tie policy in the response.
+- Replace unrelated quarter guidance for unsupported outcome questions with relevant capability/clarification guidance. Preserve explicit provider failures and existing provider validation; no provider credentials, setup, backend changes or raw-data transmission are required.
+- `tests/assistant.test.cjs`: add regressions for the reported wording, plural aliases, top-N, quality-intent precedence, score basis, ties, missing scores, active scope and drill-through. Verify that raw-data rankings and existing questions retain their behavior.
+- `README.md`: document supported outcome questions and score aggregation semantics.
+
+### Verification and rollback
+
+Validate against the supplied CSV and focused synthetic edge cases, check answers independently from source scores, exercise the chat in the browser, and run both existing regression suites plus `git diff --check`. No commit or push is included without a separate request.
+
+Rollback restores the changed planner, chat handler, tests and documentation together. No saved-data or workspace migration is required.
+
+### Delivered and verified
+
+- Added a local, validated `outcomeRank` action ahead of generic quality-summary intent. It recognizes the reported wording, plural rule/score aliases and mapped field names, supports bounded top-N requests (1-100), and leaves raw-data ranking calculations unchanged. Ranking intent with unsupported scope/aggregation gets outcome-specific guidance rather than unrelated quarter instructions.
+- Reused parsed outcomes, rule identities and dashboard filters. Rules without numeric supplied scores do not rank; responses explain exclusions, aggregation, scope, tie ordering and the supplied score scale. Empty selections and missing scores have explicit messages.
+- Chat results include responsive, keyboard-accessible rule buttons that drill through to the scored source rows behind each aggregate. Buttons wrap long names instead of introducing horizontal overflow. Existing export and record exploration remain available.
+- Supported outcome rankings do not call an AI provider. Internal outcome metadata and the local ranking action are not added to the server/provider contract or sent as conversational history. No backend, credentials, dependency manifest or startup configuration changed.
+- Passed the JavaScript suite (100 existing analytical questions plus integration assertions), including the exact reported phrases, average/highest/minimum bases, ties at the top-N boundary, same-name/different-key rules, zero and percent scores, invalid outcome rows, missing scores, count boundaries, active filters, drill-through and unsupported scope guidance. Passed all 12 Python regression tests and `git diff --check`.
+- Real-browser checks against the supplied 1,280-row CSV returned the five lowest per-rule scores: `VALD_BSNNumber_11Proof` (0), `VALD_DeathDate_AfterBirthdate` (75), `VALD_Email_Format` (75.05), `TIMN_LastUpdate_NotFuture` (75.83), and `VALD_BSNNumber_Digits` (76.43). Independently checked those minima directly from CSV with PowerShell. Clicking the first rule opened its 64 scored outcomes. Population/date-filtered average results matched an independent source-row calculation; zero-result filters displayed the expected explanation.
+- Changes are local and uncommitted. The supplied CSV was not modified. No live external AI or database connection was used for validation.
+
+### Follow-up proposal — "lowest scoring rules" wording
+
+**Status: approved by user and implemented.**
+
+Reproduced both "give me top 10 lowest scoring rules" and "show top 5 lowest scoring rules" in the browser: both produce no plan. The new outcome-ranking parser recognizes "score"/"scores", but not the equally valid adjective "scoring". This is an incomplete language-alias fix, not a missing data or date issue.
+
+- Extend the outcome score-intent check and nonnumeric count-token handling in `dist/report-assistant.js` to recognize "scoring" consistently. Preserve requested counts, ordering, aggregation, filters, score scales and drill-through.
+- Add regression assertions for both reported phrases and equivalent highest-scoring, hyphenated and spelled-out-count wording. Update the documented example in `README.md`.
+- Verify that the top-10 request returns ten entries and top-5 returns five, in the same order as the existing lowest-reported-score wording. Run the existing JavaScript suite and `git diff --check`, and recheck both phrases against the supplied CSV in the browser.
+- No backend, AI provider, configuration, score calculation or tie-policy changes. Rollback removes the added alias and its focused tests/documentation. No commit or push is included.
+
+The five highest-score results at 100 are expected under the approved highest-observed-score semantics: ties use rule-name ordering. This follow-up does not switch that request to average scores.
+
+**Verification:** passed the JavaScript regression suite with both reported phrases and additional highest-scoring, hyphenated, spelled-out-count and no-count assertions. Real-browser checks against the supplied CSV returned exactly ten and five entries respectively, matching independently calculated per-rule minima from the source rows. `git diff --check` passed. No calculations or filters changed; the changes remain local and uncommitted.
+
+## Phase 11 — file-aware stewardship question catalogue
+
+**Status: approved by user and implemented.** The user requested core stewardship questions plus date trends/period comparisons, selected clarification rather than an implicit definition of "failure rate", and approved the stated score/date defaults before code changes.
+
+### Problem and approach
+
+The offline assistant currently supports a narrow set of question patterns. Population failure-rate questions have no supported intent, and incremental score-wording fixes do not provide a coherent analytical experience. Introduce a bounded, capability-driven outcome question framework with shared entity, metric, ranking, comparison and time-scope interpretation. Keep calculations local and the existing startup unchanged. This is not a general-purpose AI integration.
+
+### Supported question families
+
+- **Summaries:** distinct rules, assessed/failed rules, reported outcomes and outcomes with invalid records.
+- **Rankings:** rules/populations/domains by supplied score, failed-rule count or explicitly defined failure rate; largest invalid count from an individual outcome, never a sum presented as distinct impacted records.
+- **Group comparisons:** compare two named populations or domains using the supported metrics. Resolve names against available values; clarify ambiguous population/domain identities.
+- **Trends:** supplied scores and distinct failed-rule counts by reporting date.
+- **Period comparisons:** compare two explicit loaded reporting dates, or the latest two available reporting dates in the active scope; identify score improvements/deterioration by rule. Calendar-quarter interpretation and arbitrary date arithmetic are outside this initial catalogue and must receive explicit guidance rather than guessed scope.
+- **Clarification:** "which population has the highest failure rate" asks whether the user means failed distinct rules divided by assessed distinct rules, or invalid divided by valid plus invalid for an individual outcome. If comparing populations using outcome invalid rates, explicitly use the worst individual outcome per population, not a pooled distinct-record rate. A follow-up applies the chosen definition to the pending question.
+
+Only offer question families supported by the mapped fields and usable source values. Population/domain questions require usable identifiers, score questions require numeric supplied scores, and time comparisons require at least two usable reporting dates. Empty filters produce an explicit empty-scope explanation.
+
+### Proposed defaults and safeguards for approval
+
+- Retain the approved rule-score ranking defaults and exact top-N/tie behavior. Show scope, metric, aggregation and any exclusions in every answer.
+- Score trends and date comparisons use an explicitly labelled unweighted average of supplied scores within each group/date. These are not population-weighted rates. Missing numeric scores are excluded, not replaced with pass rates.
+- "Latest two reporting dates" means the latest two dates present after active dashboard filters, not dates inferred from the computer clock. Explicit dates must be available; never silently substitute other dates.
+- For failed-rule proportions, a distinct rule is assessed when at least one included outcome has a positive valid-plus-invalid count, and fails if any included outcome has invalid records. Preserve existing dashboard calculations; make the assistant denominator explicit.
+- Reuse mapped fields, parsed outcomes, rule identities, active filters, existing chart/table styles and source-row exploration/export. Do not add across potentially overlapping populations/rules to claim unique impacted records.
+- Keep pending clarification local and clear it on data/workspace changes or a new unrelated question. Do not execute an ambiguous request or change the report before clarification.
+- Show file-aware example questions in Ask RelatoVue, and return relevant supported alternatives when a question is outside the catalogue. Recognize synonyms and word ordering through shared intent/metric/entity handling rather than adding a separate complete-sentence rule for every example.
+- No new provider, backend endpoint, credentials, dependency manifest or startup step. Preserve optional provider authorization/validation and do not send raw rows or internal clarification state to external providers.
+
+### Code-level scope
+
+- `dist/report-assistant.js`: shared outcome query interpretation, bounded validation, capability catalogue, explicit metric execution and ambiguity handling. Route existing outcome score rankings through shared behavior without regressing their approved semantics.
+- `dist/app.js`: mapped source capabilities, current scoped outcomes, pending clarification lifecycle, dynamic suggested questions, response rendering and source drill-through.
+- `dist/index.html`: minimal responsive styling for suggested questions and clarification choices, retaining the current palette.
+- `tests/assistant.test.cjs`: representative paraphrases across question families, capability omissions, exact source-derived answers, both failure-rate definitions, clarification follow-ups/reset, date selection, missing scores, ties, empty filters and drill-through.
+- `README.md` and this document: supported examples, formulas, defaults, limitations and verified results.
+
+### Verification and rollback
+
+Independently calculate expected answers from the supplied CSV and small focused fixtures. Test representative paraphrases and the exact population-failure question through the chat, including clarification before answering. Validate trends/date differences, active filters, unsupported dates/fields, and source drill-through in the browser. Run the existing JavaScript and Python suites plus `git diff --check`.
+
+Rollback restores the changed local planner, UI, tests and documentation together; no saved-data migration is required. Earlier uncommitted fixes remain separate in the working tree. No commit or push is included without a separate request.
+
+### Delivered and verified
+
+- Added shared outcome intent/entity/metric interpretation, strict bounded query validation and local execution for summaries, group rankings/comparisons, reporting-date trends/comparisons, and per-rule score changes. Existing rule score rankings reuse the shared score calculation and retain their approved defaults. Raw-data analytical behavior and dashboard calculations remain unchanged.
+- Added **Questions for this file** with up to ten clickable, source-aware examples. Population/domain identities and numeric score/date capabilities determine which examples appear; score time-analysis examples require numeric scores on two dates. Suggestions remain stable while filtering, and answers use current filters.
+- The exact question "which population has the highest failure rate" now offers two explicit definitions instead of guessing. Click, number and short-label follow-ups are supported. Group-name ambiguity also prompts for an identity. File/workspace/mode/mapping changes, cancellation, scope clearing and unrelated questions clear pending clarification; stale buttons display an explicit explanation and cannot answer a newer question.
+- Reused parsed outcomes, distinct rule identities, scoped filtering, source-row exploration/export and existing button styles. Answers show formulas, denominators, score scale, missing-value exclusions, selected reporting dates and tie/truncation policies. Nonpositive assessment denominators are not treated as zero failure rates. Population/domain restrictions for time queries and nested rankings require dashboard filters rather than being silently ignored.
+- Passed the JavaScript suite (100 existing analytical questions plus expanded integration assertions) and all 12 Python regression tests. Focused fixtures cover both failure-rate definitions, unassessed outcomes, invalid source rows, distinct keys, group comparisons, duplicate population names, date differences, improvement/deterioration, missing scores/dates, day-first source dates, source capabilities, invalid plans, empty scope, clarification lifecycle, provider-call avoidance and source drill-through. `git diff --check` passed.
+- Exercised all ten generated questions through the real browser against the supplied 1,280-row CSV. Independently checked failure proportions and worst outcome rates from source rows. Default/ALL, Deceased/NP and Minors/NP each have 20/20 failed assessed rules; Inactief/NP has 9/20, but also contains a 100% invalid-rate outcome. This demonstrates why the two definitions must not be conflated.
+- Independently verified all 16 score-trend dates, the latest-date means (2026-11-07: 92.92775; 2026-11-14: 93.112375), and the top five deteriorating rules. With Default population and November filters, date means were 93.3525 and 92.7485. Keyboard activation opened exactly the 20 supporting rows for the first filtered date without clearing those filters. Checked generated question/result buttons for horizontal text overflow.
+- No new application dependencies, provider setup, backend changes or external data transmission were introduced. The supplied CSV was not changed. Temporary validation tooling was kept outside the repository. Changes remain local and uncommitted; no push was attempted.
