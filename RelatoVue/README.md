@@ -34,9 +34,13 @@ See [Change management](CHANGE_MANAGEMENT.md) for the feasibility plan, rollout,
 
 ## Build a report
 
-On **Start**, upload a file, connect to a database, or open a sample. Raw records open the **Raw data dashboard**; data-quality outcomes and checks open the **Data quality dashboard**. Each dashboard puts the dataset overview and relevant report sections on one scrollable page. Click a chart item, quality count, or **Explore records** to inspect and export the source rows on a separate page. A natural-language custom report opens in its own **Custom report** view.
+On **Start**, upload a file, connect to a database, or open a sample. Raw records open the **Raw data dashboard**; data-quality outcomes and checks open the **Data quality dashboard**. Use the report tabs to switch between full report sections. Tab labels wrap within a single screen-width strip, without horizontal scrolling. Drag a tab with the mouse to reorder it; a drop marker shows its destination, and the active report stays selected. Keyboard users can focus a tab and use **Alt+Left/Right** to reorder or **Left/Right/Home/End** to select reports. Guests keep their order for the current session, while signed-in users save it automatically per workspace. If saving fails, use the displayed retry button. Use each report's **Visualization** control where available to switch between suitable charts and tables. Click a chart item, quality count, or **Explore records** to inspect and export the source rows on a separate page. A natural-language custom report opens in its own **Custom report** view, with a tab for each chart.
+
+Tabs reflect the loaded source's available fields and usable values, not a fixed six-report template. Population/domain views require usable names; rankings fall back to rules when population names are absent. Score distributions require numeric scores or assessed pass rates. Raw-data and reported-check tabs likewise reflect supported reports, while useful reference/key/freshness setup remains available. Filters that return no rows retain the source's tabs and display empty report states.
 
 RelatoVue recognizes common data quality outcome headers automatically. Raw data opens with performance charts, group comparisons, and a data profile. Use the **Data type** control to correct the selection for unusual schemas. Choose **Data quality outcomes** to map custom outcome columns, or **Aggregate data** to preview and explore other pre-aggregated sources. Performance trend charts for raw data use ISO dates. Donuts require nonnegative totals and at least one positive group.
+
+On narrow screens, or for exceptionally wide sources, source tables wrap into column groups with the first column repeated in each group. All columns remain available, and selecting a row still opens its complete record.
 
 CSV and TSV files can use comma, semicolon, or tab delimiters, UTF-8 or BOM-marked UTF-16, unique headers, and consistent row widths. The file limit is 10 MiB. **Change file** replaces the current dataset after a successful import.
 
@@ -72,6 +76,8 @@ full_date,rule_name,population_name,population_party_type,population,invalids,va
 For a fuller uploadable example with total population counts grouped by customer and organization domain, use [samples/dq_rule_outcomes.csv](samples/dq_rule_outcomes.csv).
 
 Filter by rule, population name, data domain/party type, date range or score range. Use **Outcome breakdown** to group the filtered rows by population, rule, domain/party type or date. A rule counts as failed if any included row has a positive invalid count. The dashboard counts each rule once overall and once in each group, using its rule key when supplied. Population grouping uses the name and domain/party type when available. Unnamed populations are grouped by size and domain/party type, so equal sizes can represent several underlying filters.
+
+The outcomes dashboard shows scorecards and global filters above its available report tabs. Switch tabs without clearing the current filter or selected results. **Break down by** is available in the ranking and breakdown tabs, offering only supported groupings. **Failed rules by data domain** counts each rule once per domain, including domains with no failures; it is unavailable when no domain column is mapped or all its values are blank. The investigation tab highlights up to five individual outcomes with the largest invalid counts in the filtered scope. Select one to open its reported result and explore or export its source row. Counts are not added across rules or populations, which may overlap; this is a starting point for stewardship review, not an assigned business priority or remediation task.
 
 The dashboard keeps supplied scores and counts at the outcome level. For example, the largest invalid count in the sample is 64,917 for `CMPL_BSNNumber` in the Default population. Sort **Reported results** by invalid count, invalid rate, score or date. Pass rate is valid ÷ (valid + invalid), and **Unclassified** is the population outside those two counts. Score filters use the supplied numeric scale. A score of `86.7%` compares as 86.7, and `0.867` compares as 0.867.
 
@@ -113,3 +119,7 @@ Cloud providers receive the question and limited report metadata (available fiel
 | Workspace settings don’t appear on another machine | Sign in to the same server installation. A fresh clone has an empty workspace store. |
 
 Regression checks: `node tests/assistant.test.cjs` and `python -B -m unittest discover -s tests -p '*_test.py'`.
+
+## User demo
+
+[RelatoVue user demo](RelatoVue_User_Demo.pptx) contains three widescreen slides with real synthetic-data screenshots and presenter notes: tool overview, data-quality stewardship, and raw-data/configurable reporting. No PowerPoint or presentation-generation libraries are required to run RelatoVue.

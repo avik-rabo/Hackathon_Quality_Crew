@@ -1,9 +1,15 @@
 'use strict';
 const workspaceMenu = (() => {
+  let tabOrderSaver=()=>null;
   function init({capture, activate, saved}) {
     const find=id=>document.getElementById(id);
     const dialog=find('workspaceDialog'), content=find('workspaceContent'), status=find('workspaceStatus');
-    let account={user:null,workspaces:[]}, selected=null, busy=false;
+    let account={user:null,workspaces:[]}, selected=null, busy=false, saveQueue=Promise.resolve();
+    function enqueueSave(task) {
+      const result=saveQueue.then(task);
+      saveQueue=result.catch(()=>{});
+      return result;
+    }
     function updateLabel() {
       find('workspaceUser').textContent=account.user||'Guest';
       find('workspaceName').textContent=selected?.name||'Local workspace';
@@ -17,9 +23,22 @@ const workspaceMenu = (() => {
       if(!response.ok) throw Error(data.error||'Workspace request failed.');
       return data;
     }
+    tabOrderSaver=()=>{
+      if (!account.user || !selected) return null;
+      const id=selected.id, user=account.user;
+      return {key:user+':'+id, save:(scope,order)=>enqueueSave(async()=>{
+          if (account.user!==user) throw Error('Sign in to the original account to retry.');
+          const result=await request('tab-order',{id,scope,order});
+          if (account.user!==user) return;
+          const selectedId=selected?.id;
+          account=result;
+          selected=account.workspaces.find(item=>item.id===selectedId)||null;
+          if (selectedId===id && selected) saved(selected.settings);
+        })};
+    };
     function select(id) {
       selected=account.workspaces.find(item=>item.id===id)||account.workspaces[0]||null;
-      activate(selected?.settings||{});
+      activate(selected?.settings||{},Boolean(account.user));
       updateLabel();
       window.dispatchEvent(new Event('relatovue-account-change'));
     }
@@ -72,9 +91,16 @@ const workspaceMenu = (() => {
       },'submit');
       bind('workspaceSave',async()=>{
         const id=selected?.id;
-        account=await request('save',{id,settings:capture(selected?.settings||{})});
-        selected=account.workspaces.find(item=>item.id===id);
-        saved(selected.settings);
+        const user=account.user;
+        await enqueueSave(async()=>{
+          if (selected?.id!==id || account.user!==user) throw Error('Workspace changed before settings were saved.');
+          const result=await request('save',{id,settings:capture(selected.settings)});
+          if (selected?.id!==id || account.user!==user) return;
+          account=result;
+          selected=account.workspaces.find(item=>item.id===id);
+          saved(selected.settings);
+        });
+        if (selected?.id!==id || account.user!==user) return;
         render();
         status.textContent='Saved to '+selected.name+'.';
       });
@@ -107,5 +133,5 @@ const workspaceMenu = (() => {
       }).catch(()=>{});
     }
   }
-  return {init};
+  return {init,tabOrderSaver:()=>tabOrderSaver()};
 })();

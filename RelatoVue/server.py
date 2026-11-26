@@ -138,7 +138,7 @@ class Handler(SimpleHTTPRequestHandler):
     def json_response(self, payload, status=200, cookie=None):
         path = urlsplit(self.path).path
         event = path if path in {"/api/sources", "/api/assistant/plan", "/api/assistant/status"} or path in {
-            "/api/workspaces/" + op for op in ("register", "login", "logout", "create", "save")
+            "/api/workspaces/" + op for op in ("register", "login", "logout", "create", "save", "tab-order")
         } or path in {"/api/database/" + op for op in ("schemas", "tables", "columns", "load")} or path in {
             "/api/datasets/" + source for source in SOURCES
         } else "api.other"
@@ -159,7 +159,7 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path.startswith("/api/workspaces/"):
             operation = path.removeprefix("/api/workspaces/")
-            if operation not in {"register", "login", "logout", "create", "save"}:
+            if operation not in {"register", "login", "logout", "create", "save", "tab-order"}:
                 self.json_response({"error": "Unknown workspace action."}, 404)
             else:
                 self.workspace_request(operation)

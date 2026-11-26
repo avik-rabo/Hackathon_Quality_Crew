@@ -7,12 +7,17 @@ const nodes=new Map();
 function byId(id) {
   if(!nodes.has(id)) nodes.set(id,{
     value:'',textContent:'',innerHTML:'',messages:[],replaceChildren(){this.messages=[]},append(entry){this.messages.push(entry)},
-    classList:{toggle(){}},addEventListener(event,fn){this[event]=fn},
-    focus(){},scrollIntoView(){},insertAdjacentHTML(_,content){this.innerHTML+=content}
+    classList:{toggle(){}},addEventListener(event,fn){this[event]=fn},setAttribute(name,value){this[name]=value},
+    focus(){},scrollIntoView(){},insertBefore(){},getBoundingClientRect(){return {left:0,right:100,top:0,bottom:40,width:100}},
+    setPointerCapture(id){this.capturedPointer=id},hasPointerCapture(id){return this.capturedPointer===id},
+    releasePointerCapture(){this.capturedPointer=null},
+    insertAdjacentHTML(_,content){this.innerHTML+=content}
   });
   return nodes.get(id);
 }
-const ctx=vm.createContext({document:{getElementById:byId,createElement(){return {}}},location:{protocol:'file:'}});
+const sessionValues=new Map();
+const ctx=vm.createContext({document:{getElementById:byId,createElement(){return {}}},location:{protocol:'file:'},
+  sessionStorage:{getItem:key=>sessionValues.get(key)??null,setItem:(key,value)=>sessionValues.set(key,value)}});
 for(const name of ['profile','report-assistant','app']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../dist',name+'.js'),'utf8'),ctx);
 }
@@ -137,6 +142,19 @@ for(const item of cases) {
   assert.equal(evaluate('customReport.widgets.length'),2);
   assert.match(byId('app').innerHTML,/Revenue by Region/);
   assert.match(byId('app').innerHTML,/Revenue by Stage/);
+  byId('custom-tab-widget-1').click();
+  assert.equal(byId('custom-pane-widget-0').hidden,true);
+  assert.equal(byId('custom-pane-widget-1').hidden,false);
+  byId('custom-tab-widget-1').keydown({key:'ArrowLeft',altKey:true,preventDefault(){}});
+  assert.match(evaluate('tabOrders.custom[0]'),/Revenue by Stage/);
+  const stageEntries=JSON.stringify(evaluate('customReport.widgets[1].entries.map(({label,value})=>[label,value])'));
+  byId('custom-chart-1').change({target:{value:'bar'}});
+  assert.equal(evaluate('customReport.widgets[1].chart'),'bar');
+  assert.equal(JSON.stringify(evaluate('customReport.widgets[1].entries.map(({label,value})=>[label,value])')),stageEntries);
+  assert.equal(evaluate('selectedTabs.custom'),1);
+  assert.equal(evaluate("orderedTabs('custom',customReport.widgets.map((widget,index)=>['widget-'+index,widget.title]))[0][0]"),'widget-1');
+  byId('custom-chart-1').change({target:{value:'table'}});
+  byId('custom-tab-widget-0').click();
   assert.equal(evaluate("customReport.widgets[0].entries.find(item=>item.label==='North America').value"),
     evaluate("dataset.rows.filter(row=>row[2]==='North America').reduce((sum,row)=>sum+Number(row[5]),0)"));
   assert.equal(evaluate("customReport.widgets[1].entries.find(item=>item.label==='Won').value"),
@@ -146,13 +164,16 @@ for(const item of cases) {
   assert.equal(evaluate('view'),'Explore records');
   assert.ok(evaluate('matchingRows().length')>0);
   evaluate("navigate('Custom report')");
+  byId('custom-tab-widget-1').click();
   byId('assistantQuestion').value='Remove the Region chart';
   await byId('assistantForm').submit({preventDefault(){}});
   assert.equal(evaluate('customReport.widgets.length'),1);
   assert.match(byId('app').innerHTML,/Revenue by Stage/);
+  assert.equal(evaluate('selectedTabs.custom'),0);
   byId('assistantQuestion').value='Add a chart for Revenue by Account as a table';
   await byId('assistantForm').submit({preventDefault(){}});
   assert.equal(evaluate('customReport.widgets.length'),2);
+  assert.equal(evaluate('selectedTabs.custom'),0);
   assert.match(byId('app').innerHTML,/Revenue by Account/);
   byId('assistantQuestion').value='Hide all charts';
   await byId('assistantForm').submit({preventDefault(){}});
@@ -188,9 +209,25 @@ for(const item of cases) {
   assert.equal(evaluate('view'),'Raw data dashboard');
   assert.match(byId('app').innerHTML,/Dataset overview/);
   assert.match(byId('nav').innerHTML,/Raw data dashboard/);
-  assert.match(byId('dashboardPerformance').innerHTML,/Performance/);
+  assert.match(byId('dashboardGlobal').innerHTML,/Performance/);
   assert.match(byId('dashboardPerformance').innerHTML,/Revenue by Region/);
   assert.match(byId('dashboardProfile').innerHTML,/Field profile/);
+  assert.match(evaluate('table(dataset.rows.slice(0,1))'),/narrow-tables.*mobileRow6-0/);
+  byId('profileFieldsChart').change({target:{value:'bar'}});
+  assert.match(byId('profileFieldsView').innerHTML,/Owner.*12 missing/);
+  byId('profileFieldsChart').change({target:{value:'table'}});
+  byId('dashboard-tab-profile-timeliness').click();
+  assert.equal(byId('dashboard-pane-profile-timeliness').hidden,false);
+  assert.equal(byId('dashboard-pane-performance-time').hidden,true);
+  byId('freshnessDays').value='45';
+  byId('dashboard-tab-performance-group').click();
+  byId('dashboard-tab-profile-timeliness').click();
+  assert.equal(byId('freshnessDays').value,'45');
+  byId('dashboard-tab-profile-completeness').click();
+  byId('profile-completeness-chart').change({target:{value:'bar'}});
+  assert.match(byId('profile-completeness-view').innerHTML,/Failure counts are shown separately/);
+  byId('dashboard-tab-profile-timeliness').click();
+  assert.equal(byId('freshnessDays').value,'45');
   assert.match(byId('nav').innerHTML,/Explore records/);
   byId('heroExplore').click();
   assert.equal(evaluate('view'),'Explore records');
@@ -227,10 +264,75 @@ for(const item of cases) {
   }))`);
   assert.equal(evaluate('reportMode()'),'outcomes');
   assert.equal(evaluate('view'),'Data quality dashboard');
+  assert.match(byId('app').innerHTML,/<h1>Data quality outcomes<\/h1>.*outcomes\.csv/);
+  assert.doesNotMatch(byId('app').innerHTML,/class="hero/);
+  assert.match(byId('dashboardOutcomes').innerHTML,/role="tablist".*id="outcomeCharts".*id="outcomePriority"/);
+  assert.equal(byId('outcomes-pane-priority').hidden,false);
+  assert.equal(byId('outcomes-pane-ranking').hidden,true);
+  assert.doesNotMatch(byId('dashboardOutcomes').innerHTML,/Move earlier|Move later/);
+  byId('outcomes-tab-domains').getBoundingClientRect=()=>({left:500,right:600,top:0,bottom:40,width:100});
+  const rankingTab=byId('outcomes-tab-ranking');
+  rankingTab.pointerdown({button:0,pointerType:'mouse',pointerId:1,clientX:50});
+  rankingTab.pointermove({pointerId:1,clientX:580,clientY:20});
+  rankingTab.pointerup({type:'pointerup',pointerId:1});
+  assert.equal(evaluate('tabOrders.outcomes.at(-1)'),'ranking');
+  assert.equal(byId('outcomes-pane-priority').hidden,false);
+  rankingTab.pointerdown({button:0,pointerType:'mouse',pointerId:2,clientX:50});
+  rankingTab.pointermove({pointerId:2,clientX:580,clientY:20});
+  rankingTab.pointercancel({type:'pointercancel',pointerId:2});
+  assert.equal(evaluate('tabOrders.outcomes.at(-1)'),'ranking');
+  assert.equal(rankingTab.capturedPointer,null);
+  byId('outcomes-tab-distribution').getBoundingClientRect=()=>({left:200,right:300,top:0,bottom:40,width:100});
+  rankingTab.pointerdown({button:0,pointerType:'mouse',pointerId:3,clientX:50});
+  rankingTab.pointermove({pointerId:3,clientX:210,clientY:20});
+  rankingTab.pointerup({type:'pointerup',pointerId:3});
+  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('tabOrders.outcomes.slice(0,3)'))),['priority','ranking','distribution']);
+  byId('outcomes-tab-priority').keydown({key:'ArrowRight',altKey:true,preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('tabOrders.outcomes.slice(0,2)'))),['ranking','priority']);
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(sessionValues.get('relatovue-guest-tab-order')).outcomes.slice(0,2),['ranking','priority']);
+  assert.equal(byId('outcomes-pane-priority').hidden,false);
+  byId('outcomes-tab-priority').keydown({key:'ArrowLeft',preventDefault(){}});
+  assert.equal(byId('outcomes-tab-ranking')['aria-selected'],'true');
+  byId('outcomes-tab-ranking').keydown({key:'ArrowLeft',altKey:true,preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('tabOrders.outcomes.slice(0,2)'))),['ranking','priority']);
+  byId('outcomes-tab-priority').click();
+  byId('outcomes-tab-priority').keydown({key:'ArrowRight',preventDefault(){}});
+  assert.equal(byId('outcomes-tab-distribution')['aria-selected'],'true');
+  byId('outcomes-tab-ranking').click();
+  assert.equal(byId('outcomes-pane-ranking').hidden,false);
+  assert.equal(byId('outcomes-pane-distribution').hidden,true);
+  byId('outcomes-tab-distribution').click();
+  assert.equal(byId('outcomes-pane-ranking').hidden,true);
+  assert.equal(byId('outcomes-pane-distribution').hidden,false);
+  byId('outcomes-tab-breakdown').click();
+  assert.equal(byId('outcomeGrouping').hidden,false);
+  assert.equal(byId('outcomes-pane-breakdown').hidden,false);
   assert.doesNotMatch(byId('dashboardOutcomes').innerHTML,/Outcome column mapping/);
-  assert.match(byId('outcomeCharts').innerHTML,/Failed rules by population.*Reported score distribution/);
+  assert.match(byId('outcomeRankingView').innerHTML,/Failed rules by population/);
+  assert.match(byId('outcomeDistributionView').innerHTML,/Reported score distribution/);
+  byId('outcomeRankingChart').change({target:{value:'table'}});
+  assert.match(byId('outcomeRankingView').innerHTML,/<table>.*data-group-index=/);
+  byId('outcomeDistributionChart').change({target:{value:'donut'}});
+  assert.match(byId('outcomeDistributionView').innerHTML,/donut-layout.*data-bucket-index=/);
+  assert.match(byId('outcomePriorities').innerHTML,/CMPL_BSNNumber.*Default · ALL · 18-11-2026.*488,167.*64,917.*Reported score 86\.7/);
+  assert.match(byId('outcomePriorities').innerHTML,/VALD_Initials.*1,058/);
+  assert.ok(byId('outcomePriorities').innerHTML.indexOf('64,917')<byId('outcomePriorities').innerHTML.indexOf('1,058'));
+  byId('outcomes-tab-priority').click();
+  assert.equal(byId('outcomes-pane-priority').hidden,false);
+  byId('outcomePriorities').click({target:{closest:()=>({dataset:{priorityIndex:'1'}})}});
+  assert.equal(byId('outcomes-pane-results').hidden,false);
+  assert.match(byId('outcomeResults').innerHTML,/VALD_Initials.*1,058/);
+  assert.doesNotMatch(byId('outcomeResults').innerHTML,/CMPL_BSNNumber/);
+  byId('outcomes-tab-ranking').click();
+  byId('outcomes-tab-results').click();
+  assert.match(byId('outcomeResults').innerHTML,/VALD_Initials.*1,058/);
+  assert.match(byId('selectedPopulation').innerHTML,/VALD_Initials/);
+  byId('exploreOutcomes').click();
+  assert.equal(evaluate('matchingRows().length'),1);
+  evaluate("navigate('Dashboard')");
   byId('outcome-breakdown').change({target:{value:'rule'}});
-  assert.match(byId('outcomeCharts').innerHTML,/Largest invalid counts by rule.*64,917/);
+  assert.match(byId('outcomeRankingView').innerHTML,/Largest invalid counts by rule.*64,917/);
   assert.match(byId('dashboardOutcomes').innerHTML,/1 source row excluded/);
   assert.match(byId('outcomeStats').innerHTML,/<strong>2<\/strong><span>Failed rules/);
   assert.match(byId('outcomeResults').innerHTML,/CMPL_BSNNumber.*18-11-2026.*Default.*64,917.*86\.7/);
@@ -238,8 +340,11 @@ for(const item of cases) {
   assert.match(evaluate('applyAssistantResult({action:"explain"})'),/largest invalid count in one outcome \(64,917\)/);
   byId('outcome-partyFilter').change({target:{value:'NP'}});
   byId('outcome-minScore').change({target:{value:'99'}});
+  assert.equal(byId('outcomeFilterCount').textContent,'· 2 active');
+  assert.match(byId('outcomePriorities').innerHTML,/Deceased.*235/);
+  assert.doesNotMatch(byId('outcomePriorities').innerHTML,/Default|Minors/);
   assert.match(byId('outcomeResults').innerHTML,/Deceased/);
-  assert.match(byId('outcomeCharts').innerHTML,/1 outcome · 99\.61/);
+  assert.match(byId('outcomeDistributionView').innerHTML,/1 outcome · 99\.61/);
   assert.doesNotMatch(byId('outcomeResults').innerHTML,/Default|Minors/);
   byId('exploreOutcomes').click();
   assert.equal(evaluate('view'),'Explore records');
@@ -256,6 +361,14 @@ for(const item of cases) {
   assert.match(byId('outcomeResults').innerHTML,/All customers.*1,000.*940.*60/);
   assert.match(byId('outcomeResults').innerHTML,/All organizations.*250.*225.*25/);
   assert.equal(evaluate('captureWorkspace({}).outcomeFields.party'),'data_domain_type');
+  byId('outcomes-tab-domains').click();
+  assert.equal(byId('outcomes-pane-domains').hidden,false);
+  assert.match(byId('outcomeDomains').innerHTML,/Customer.*<td>2<\/td><td>2<\/td>/);
+  assert.match(byId('outcomeDomains').innerHTML,/Organization.*<td>1<\/td><td>2<\/td>/);
+  byId('outcomeDomains').click({target:{closest:()=>({dataset:{domainIndex:'0'}})}});
+  assert.equal(byId('outcomes-pane-results').hidden,false);
+  assert.match(byId('outcomeResults').innerHTML,/All customers/);
+  assert.doesNotMatch(byId('outcomeResults').innerHTML,/All organizations/);
   evaluate('copilotConfigured=false;externalProvider=null;modelEnabled=false');
   byId('assistantQuestion').value='Create a custom dashboard for invalid count by data domain type as a bar chart';
   await byId('assistantForm').submit({preventDefault(){}});
@@ -281,15 +394,40 @@ for(const item of cases) {
   byId('outcome-invalid').value='3';
   byId('outcomeMapping').submit({preventDefault(){}});
   assert.match(byId('outcomeResults').innerHTML,/Email.*80%/);
-  assert.match(byId('outcomeCharts').innerHTML,/Pass-rate distribution.*1 outcome · 80%/);
+  assert.match(byId('outcomeDistributionView').innerHTML,/Pass-rate distribution.*1 outcome · 80%/);
+  assert.match(byId('outcomePriorities').innerHTML,/Pass rate 80%/);
+  assert.doesNotMatch(byId('dashboardOutcomes').innerHTML,/outcomes-tab-domains|outcomes-pane-domains/);
+  assert.match(byId('outcomeRankingView').innerHTML,/Largest invalid counts by rule/);
+  byId('outcome-ruleFilter').change({target:{value:'missing'}});
+  assert.match(byId('outcomePriorities').innerHTML,/No outcomes with invalid records/);
+  assert.match(byId('dashboardOutcomes').innerHTML,/outcomes-tab-distribution/);
+
+  evaluate(`applyData({name:'blank optional fields',columns:['rule','population','valids','invalids','population_name','population_party_type','score'],
+    rows:[['Email',100,0,0,'','','']]})`);
+  assert.doesNotMatch(byId('dashboardOutcomes').innerHTML,/outcomes-tab-domains|outcomes-tab-distribution|Failed rules by population/);
+  assert.match(byId('outcomeRankingView').innerHTML,/Largest invalid counts by rule/);
+
+  evaluate(`applyData({name:'domains',columns:['rule_name','population_party_type','population','valids','invalids'],rows:[
+    ['Rule A','Retail','10','8','2'],['Rule A','Retail','10','9','1'],['Rule B','Retail','10','10','0'],
+    ['Rule A','','10','10','0'],['Rule C','Wholesale','10','10','0']
+  ]})`);
+  assert.match(byId('outcomeDomains').innerHTML,/Retail.*<td>1<\/td><td>2<\/td>/);
+  assert.match(byId('outcomeDomains').innerHTML,/\(Missing\).*<td>0<\/td><td>1<\/td>/);
+  assert.match(byId('outcomeDomains').innerHTML,/Wholesale.*<td>0<\/td><td>1<\/td>/);
+  byId('outcomeDomains').click({target:{closest:()=>({dataset:{domainIndex:'1'}})}});
+  assert.match(byId('selectedPopulation').innerHTML,/\(Missing\)/);
+  assert.match(byId('outcomeResults').innerHTML,/Rule A/);
+  assert.doesNotMatch(byId('outcomeResults').innerHTML,/Rule B|Rule C/);
 
   evaluate("applyData({name:'legacy',columns:['dimension','rule','passed','failed','not_assessed'],rows:[['Accuracy','Email','10','2','1']]})");
   assert.equal(evaluate('reportMode()'),'outcomes');
   assert.match(byId('outcomeResults').innerHTML,/Derived population.*Email.*<td>13<\/td>/);
   evaluate("applyData({name:'legacy',columns:['dimension','rule','status'],rows:[['Accuracy','Email','failed']]})");
   assert.equal(evaluate('reportMode()'),'reported');
-  assert.match(byId('dashboardProfile').innerHTML,/Reported checks/);
+  assert.match(byId('dashboardProfileCommon').innerHTML,/Reported checks/);
   assert.doesNotMatch(byId('dashboardProfile').innerHTML,/Field profile/);
+  assert.match(byId('dashboardTabNavigation').innerHTML,/dashboard-tab-profile-accuracy/);
+  assert.doesNotMatch(byId('dashboardTabNavigation').innerHTML,/dashboard-tab-profile-timeliness|dashboard-tab-profile-completeness/);
 
   const summary=evaluate(`{
     const columns=['rule_name','rule_key','population','score','valid','invalid','filter_group'];

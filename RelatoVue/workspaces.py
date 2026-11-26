@@ -71,6 +71,17 @@ def password_hash(password, salt):
         HASH_SLOTS.release()
 
 
+TAB_ORDER_SCOPES = ("outcomes", "dashboard-raw", "dashboard-reported", "custom")
+
+
+def clean_tab_order(scope, order):
+    if (scope not in TAB_ORDER_SCOPES or not isinstance(order, list) or len(order) > 100
+            or any(not isinstance(key, str) or not key or len(key) > 1500 for key in order)
+            or len(set(order)) != len(order)):
+        raise WorkspaceError("Invalid tab order.")
+    return order
+
+
 def clean_settings(value):
     if not isinstance(value, dict):
         raise WorkspaceError("Invalid workspace settings.")
@@ -102,6 +113,9 @@ def clean_settings(value):
         if (isinstance(field, str) and len(field) <= 255 and type(days) is int and 0 <= days <= 36500
                 and isinstance(as_of, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of)):
             result["freshness"] = {"field": field, "days": days, "asOf": as_of}
+    tab_order = value.get("tabOrder")
+    if isinstance(tab_order, dict):
+        result["tabOrder"] = {scope: clean_tab_order(scope, order) for scope, order in tab_order.items()}
     return result
 
 
@@ -159,12 +173,23 @@ def handle(operation, payload, cookie):
             except sqlite3.IntegrityError:
                 raise WorkspaceError("You already have a workspace with that name.", 409) from None
             return {**listing(db,owner,name), "selected": selected}, None
-        if operation == "save":
+        if operation in ("save", "tab-order"):
             selected = payload.get("id")
             if type(selected) is not int or not 0 < selected < 2**63:
                 raise WorkspaceError("Select a workspace.")
+            if operation == "tab-order":
+                scope = payload.get("scope")
+                order = clean_tab_order(scope, payload.get("order"))
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT settings FROM workspaces WHERE owner=? AND id=?", (owner, selected)).fetchone()
+                if not row:
+                    raise WorkspaceError("Workspace unavailable.", 404)
+                settings = json.loads(row[0])
+                settings.setdefault("tabOrder", {})[scope] = order
+            else:
+                settings = payload.get("settings")
             updated = db.execute("UPDATE workspaces SET settings=? WHERE owner=? AND id=?",
-                (json.dumps(clean_settings(payload.get("settings"))),owner,selected))
+                (json.dumps(clean_settings(settings)),owner,selected))
             if not updated.rowcount:
                 raise WorkspaceError("Workspace unavailable.", 404)
         return listing(db,owner,name), None

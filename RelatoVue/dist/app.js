@@ -42,7 +42,25 @@ let customReport = null;
 let outcomeMapping = {};
 let workspaceDefaults = {};
 let datasetMode = 'auto', outcomeFilters = {};
-let requestId = 0, timeChart = 'line', groupChart = 'bar';
+let requestId = 0, timeChart = 'line', groupChart = 'bar', fieldChart = 'bar';
+let outcomeCharts = {priority:'list',ranking:'bar',distribution:'bar',breakdown:'table',domains:'table',results:'table'};
+let profileCharts = {};
+let fieldProfileChart = 'table';
+let selectedTabs = {outcomes:'priority',raw:'',reported:'',custom:0}, activateDashboardTab = null;
+let guestTabOrders = {};
+try {
+  if (typeof sessionStorage!=='undefined') guestTabOrders=JSON.parse(sessionStorage.getItem('relatovue-guest-tab-order')||'{}');
+  if (!guestTabOrders || typeof guestTabOrders!=='object' || Array.isArray(guestTabOrders)) throw Error('Invalid saved guest tab order.');
+  if (Object.values(guestTabOrders).some(order=>!Array.isArray(order)||order.some(key=>typeof key!=='string')))
+    throw Error('Invalid saved guest tab order.');
+} catch (error) {
+  guestTabOrders={};
+  byId('tabSaveNotice').hidden=false;
+  byId('tabSaveMessage').textContent='Could not restore guest tab order: '+error.message+' Reorder a tab to reset it.';
+  byId('retryTabSaves').hidden=true;
+}
+let tabOrders = {...guestTabOrders};
+const tabSaveLatest=new Map(), tabSaveFailures=new Map();
 const startPage = ['Start','⌂'], explorePage = ['Explore records','≡'];
 const blank = value => value == null || String(value).trim() === '';
 const numeric = value => !blank(value) && /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(String(value).trim()) && Number.isFinite(Number(value));
@@ -50,6 +68,7 @@ const dateMonth = value => /^(\d{4}-(?:0[1-9]|1[0-2]))-\d{2}(?:$|[T ])/.exec(Str
 function applyData(next) {
   datasetMode = 'auto';
   outcomeFilters = {};
+  selectedTabs = {outcomes:'priority',raw:'',reported:'',custom:0};
   if (dataset !== next) {
     profileSettings = {};
     outcomeMapping = dataProfile.mapOutcomeFields(next.columns,workspaceDefaults.outcomeFields);
@@ -144,6 +163,11 @@ function drill(label,match) {
 }
 function navigate(name, section) {
   segment = null; missingOnly = false; search = ''; page = 0; view = name; render();
+  if (section && activateDashboardTab) {
+    if (section.startsWith('profile-')) activateDashboardTab(section);
+    else if (section==='dashboardProfile') activateDashboardTab('profile-completeness');
+    else if (section==='dashboardPerformance') activateDashboardTab('performance-time');
+  }
   if (section) byId(section)?.scrollIntoView({block:'start'});
   else if (typeof window!=='undefined') window.scrollTo(0,0);
 }
@@ -151,11 +175,170 @@ function customPlan(report) {
   return {action:'customDashboard',title:report.title,widgets:report.widgets.map(
     ({title,measure,dimension,chart,aggregation})=>({title,measure,dimension,chart,aggregation}))};
 }
+const widgetIdentity = widget=>JSON.stringify([widget.title,widget.measure,widget.dimension,widget.chart,widget.aggregation]);
 function dashboardView() {
   return reportMode()==='raw'?'Raw data dashboard':
     reportMode()==='aggregate'?'Aggregate data dashboard':'Data quality dashboard';
 }
 function listen(id, fn, event='click') { byId(id)?.addEventListener(event,fn); }
+function tabOrderScope(scope) {
+  return scope==='dashboard' ? 'dashboard-'+reportMode() : scope;
+}
+function tabIdentity(scope,key) {
+  if (scope!=='custom') return key;
+  const index=Number(key.slice(7)), widget=customReport.widgets[index];
+  const identity=widget=>JSON.stringify([widget.title,widget.measure,widget.dimension,widget.aggregation]);
+  const base=identity(widget);
+  return base+'#'+customReport.widgets.slice(0,index).filter(item=>identity(item)===base).length;
+}
+function orderedTabs(scope,tabs) {
+  const saved=tabOrders[tabOrderScope(scope)]||[];
+  return [...tabs].sort(([a],[b])=>{
+    const ai=saved.indexOf(tabIdentity(scope,a)), bi=saved.indexOf(tabIdentity(scope,b));
+    return (ai<0?Infinity:ai)-(bi<0?Infinity:bi);
+  });
+}
+function reportTabSaveFailures() {
+  const first=tabSaveFailures.values().next().value;
+  byId('tabSaveNotice').hidden=!first;
+  byId('retryTabSaves').hidden=!first;
+  byId('tabSaveMessage').textContent=first?'Could not save tab order: '+first.error.message+
+    (tabSaveFailures.size>1?' ('+tabSaveFailures.size+' pending)':''):'';
+}
+function saveTabOrder(saver,scope,order) {
+  if (!saver) return;
+  const key=saver.key+':'+scope, request={saver,scope,order};
+  tabSaveLatest.set(key,request);
+  tabSaveFailures.delete(key);
+  reportTabSaveFailures();
+  saver.save(scope,order).then(()=>{
+    if (tabSaveLatest.get(key)===request) {tabSaveFailures.delete(key);reportTabSaveFailures();}
+  },error=>{
+    if (tabSaveLatest.get(key)===request) {tabSaveFailures.set(key,{...request,error});reportTabSaveFailures();}
+  });
+}
+function tabBar(scope,tabs) {
+  return '<p class="visually-hidden" id="'+scope+'-tab-help">Drag a tab to reorder it, or press Alt and Left or Right when a tab has focus.</p>'+
+    '<div class="workspace-tabs" id="'+scope+'-tabs" role="tablist" aria-describedby="'+scope+'-tab-help" aria-label="'+html(scope==='outcomes'?'Outcome reports':scope==='custom'?'Custom reports':'Dashboard reports')+'">'+
+    orderedTabs(scope,tabs).map(([key,label])=>'<button type="button" role="tab" id="'+scope+'-tab-'+key+'" aria-controls="'+scope+'-pane-'+key+
+      '" aria-selected="false" aria-describedby="'+scope+'-tab-help" tabindex="-1">'+html(label)+'</button>').join('')+'</div>'+
+    '<span class="visually-hidden" id="'+scope+'-order-status" role="status" aria-live="polite"></span>';
+}
+function tabPane(scope,key,content) {
+  return '<section class="workspace-pane" role="tabpanel" id="'+scope+'-pane-'+key+'" aria-labelledby="'+scope+'-tab-'+key+'" hidden>'+content+'</section>';
+}
+function bindTabs(scope,tabs,initial,onChange) {
+  const keys=orderedTabs(scope,tabs).map(([key])=>key);
+  let active=keys.includes(initial)?initial:keys[0];
+  const saver=(typeof workspaceMenu==='undefined'?null:workspaceMenu.tabOrderSaver())||{
+    key:'guest',save:async(name,order)=>{
+      guestTabOrders={...guestTabOrders,[name]:order};
+      if (typeof sessionStorage==='undefined') throw Error('Session storage is unavailable.');
+      sessionStorage.setItem('relatovue-guest-tab-order',JSON.stringify(guestTabOrders));
+    }
+  };
+  const select=(key,focus=false)=>{
+    if (!keys.includes(key)) key=keys[0];
+    active=key;
+    for (const item of keys) {
+      const tab=byId(scope+'-tab-'+item);
+      tab.setAttribute('aria-selected',String(item===active));
+      tab.tabIndex=item===active?0:-1;
+      byId(scope+'-pane-'+item).hidden=item!==active;
+    }
+    onChange(active);
+    if (focus) byId(scope+'-tab-'+active).focus();
+  };
+  const move=(key,next,focus=false)=>{
+    const index=keys.indexOf(key);
+    if (next<0 || next>=keys.length) return;
+    if (index===next) return;
+    keys.splice(index,1);
+    keys.splice(next,0,key);
+    byId(scope+'-tabs').insertBefore(byId(scope+'-tab-'+key),next+1<keys.length?byId(scope+'-tab-'+keys[next+1]):null);
+    const name=tabOrderScope(scope), current=keys.map(key=>tabIdentity(scope,key));
+    const previous=tabOrders[name]||[];
+    const retained=[...current];
+    for (const key of previous) {
+      if (retained.includes(key)) continue;
+      if (retained.length>=100 || encodeURIComponent(JSON.stringify([...retained,key])).length>9000) break;
+      retained.push(key);
+    }
+    tabOrders[name]=retained;
+    select(active);
+    byId(scope+'-order-status').textContent='Tab moved to position '+(next+1)+' of '+keys.length+'.';
+    if (focus) byId(scope+'-tab-'+key).focus();
+    saveTabOrder(saver,name,tabOrders[name]);
+  };
+  let dragged=null, dropTarget=null, pointerStart=0, dragging=false, suppressClick=false;
+  const clearDrop=()=>{
+    for (const key of keys) {
+      const tab=byId(scope+'-tab-'+key);
+      tab.classList.toggle('drop-before',false);
+      tab.classList.toggle('drop-after',false);
+      tab.classList.toggle('dragging',false);
+    }
+  };
+  for (const key of keys) {
+    const id=scope+'-tab-'+key;
+    listen(id,()=>{if (!suppressClick) select(key);suppressClick=false;});
+    listen(id,event=>{
+      const index=keys.indexOf(key);
+      if (event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        move(key,index+(event.key==='ArrowLeft'?-1:1),true);
+        return;
+      }
+      const next=event.key==='ArrowRight'?(index+1)%keys.length:event.key==='ArrowLeft'?(index+keys.length-1)%keys.length:
+        event.key==='Home'?0:event.key==='End'?keys.length-1:-1;
+      if (next>=0) {event.preventDefault();select(keys[next],true);}
+    },'keydown');
+    listen(id,event=>event.preventDefault(),'dragstart');
+    listen(id,event=>{
+      if (event.button!==0 || event.pointerType!=='mouse') return;
+      dragged=key;
+      pointerStart=event.clientX;
+      dragging=false;
+      dropTarget=null;
+      suppressClick=false;
+      byId(id).setPointerCapture(event.pointerId);
+    },'pointerdown');
+    listen(id,event=>{
+      if (dragged!==key) return;
+      if (!dragging && Math.abs(event.clientX-pointerStart)<5) return;
+      dragging=true;
+      clearDrop();
+      byId(id).classList.toggle('dragging',true);
+      dropTarget=null;
+      for (const target of keys) {
+        const rect=byId(scope+'-tab-'+target).getBoundingClientRect();
+        if (target===key || event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom) continue;
+        const after=event.clientX>rect.left+rect.width/2;
+        dropTarget={key:target,after};
+        byId(scope+'-tab-'+target).classList.toggle(after?'drop-after':'drop-before',true);
+        break;
+      }
+    },'pointermove');
+    const finish=event=>{
+      if (dragged!==key) return;
+      if (event.type==='pointerup' && dragging && dropTarget) {
+        const index=keys.indexOf(key), target=keys.indexOf(dropTarget.key);
+        move(key,target+(dropTarget.after?1:0)-(index<target?1:0));
+      }
+      suppressClick=dragging;
+      clearDrop();
+      dragged=null;
+      dropTarget=null;
+      dragging=false;
+      if (byId(id).hasPointerCapture(event.pointerId)) byId(id).releasePointerCapture(event.pointerId);
+    };
+    listen(id,finish,'pointerup');
+    listen(id,finish,'pointercancel');
+    listen(id,finish,'lostpointercapture');
+  }
+  select(active);
+  return select;
+}
 function performance() {
   const rows = scopedRows();
   const missing = rows.filter(row => row.some(blank)).length;
@@ -209,16 +392,24 @@ function performance() {
   const rank = (entries,id,max,label) => '<div class="rank">'+entries.map(([key,value],i)=>
     '<button id="'+id+i+'"><span>'+html(key)+'</span><strong>'+html(label(value))+'</strong><span class="track"><span style="width:'+percent(value,max)+'%;'+(value<0?'background:#F36717':'')+'"></span></span></button>'
   ).join('')+'</div>';
+  const fieldBody=()=>!missingFields.length?'<p class="empty">'+(rows.length?'All fields are populated in the current view.':'The source returned no records.')+'</p>':
+    fieldChart==='table' ? '<div class="scroll"><table><thead><tr><th scope="col">Field</th><th scope="col">Missing records</th></tr></thead><tbody>'+
+      missingFields.map(({name,count},index)=>'<tr><td><button id="qualityField'+index+'">'+html(name)+'</button></td><td>'+
+      number.format(count)+'</td></tr>').join('')+'</tbody></table></div>' :
+      rank(missingFields.map(({name,count})=>[name,count]),'qualityField',rows.length,value=>number.format(value)+' missing');
+  const bindMissing=()=>missingFields.forEach(({name,index},i)=>listen('qualityField'+i,()=>drill('Missing '+name,row=>blank(row[index]))));
   const panels = [];
-  if (times.length) {
+  if (dateField>=0 && dataset.rows.some(row=>dateMonth(row[dateField]))) {
     const controls = '<select id="timeChart" aria-label="Monthly chart type">'+options([['line','Trend line'],['bar','Column chart'],['table','Data table']],timeChart)+'</select>';
     const points = times.map(([key,value])=>[dateLabel(key),value]);
     let body = chartTable(points,'month');
-    if (timeChart === 'line') body = trendLine(points);
-    if (timeChart === 'bar') body = columnChart(points);
-    panels.push(panel(metricLabel()+' by month','Based on '+dataset.columns[dateField]+'. Select a month to see its records.',body,controls));
+    if (timeChart === 'line' && points.length) body = trendLine(points);
+    if (timeChart === 'bar' && points.length) body = columnChart(points);
+    if (!points.length) body='<p class="empty">No matching dated records.</p>';
+    panels.push(['performance-time',metricLabel()+' by month',
+      panel(metricLabel()+' by month','Based on '+dataset.columns[dateField]+'. Select a month to see its records.',body,controls)]);
   }
-  if (groups.length) {
+  if (dimension>=0 && dataset.rows.length) {
     const choices = [['bar','Bar chart'],['donut','Donut chart'],['table','Data table']];
     const controls = '<select id="groupChart" aria-label="Group chart type">'+choices.map(([value,label])=>
       '<option value="'+value+'"'+(value===(donut?'donut':groupChart==='table'?'table':'bar')?' selected':'')+
@@ -226,36 +417,41 @@ function performance() {
     let body = rank(groups,'group',scale(groups),format);
     if (donut) body = donutChart(groups);
     if (groupChart === 'table') body = chartTable(groups,'group');
+    if (!groups.length) body='<p class="empty">No matching groups.</p>';
     const hint = canDonut ? '' : ' Donuts require nonnegative totals and at least one positive group.';
     const panelContent = panel(metricLabel()+' by '+dataset.columns[dimension],
       (donut ? 'Share of the total. ' : 'Top '+groups.length+' groups. ')+'Select a group to see its records.'+hint,body,controls);
-    panels.push(panelContent);
+    panels.push(['performance-group',metricLabel()+' by '+dataset.columns[dimension],panelContent]);
   }
   if (panels.length < 2) {
-    panels.push(panel('Field completeness','Select a field to inspect its missing records.',
-      missingFields.length ? rank(missingFields.map(({name,count})=>[name,count]),'qualityField',rows.length,value=>number.format(value)+' missing')
-        : '<p class="empty">'+(rows.length?'All fields are populated in the current view.':'The source returned no records.')+'</p>'));
+    const control='<label class="chart-choice">Visualization <select id="fieldChart" aria-label="Field completeness visualization">'+
+      options([['bar','Bar chart'],['table','Data table']],fieldChart)+'</select></label>';
+    panels.push(['performance-completeness','Field completeness',panel('Field completeness','Select a field to inspect its missing records.',
+      '<div id="fieldCompletenessView">'+fieldBody()+'</div>',control)]);
   }
-  byId('dashboardPerformance').innerHTML = '<div class="toolbar"><h2>Performance</h2><div class="filters">' +
+  byId('dashboardGlobal').innerHTML = '<div class="toolbar"><h2>Performance</h2><div class="filters">' +
     (measures.length ? '<select id="measure" aria-label="Measure">'+options([[-1,'Record count'],...measures],measure)+'</select>' : '')+
     (dimensions.length ? '<select id="dimension" aria-label="Group by">'+options([[-1,'No grouping'],...dimensions],dimension)+'</select>' : '')+
     (dates.length ? '<select id="dateField" aria-label="Date column">'+options([[-1,'No date field'],...dates],dateField)+'</select>' : '')+
     (dateField < 0 ? '' : '<select id="period" aria-label="Reporting period">'+options([['all','All dates'],['6','Last 6 observed months'],['3','Last 3 observed months'],['1','Latest observed month'],...(['all','6','3','1'].includes(windowSize)?[]:[[windowSize,'Last '+windowSize+' observed months']])],windowSize)+'</select>')+
-    '</div></div><div class="cards">'+metrics.map(([label,value,caption],i)=>'<button class="card" id="metric'+i+'"><span>'+html(label)+' <span aria-hidden="true">↗</span></span><strong>'+html(value)+'</strong><small>'+html(caption)+'</small></button>').join('')+
-    '</div><div class="grid'+(panels.length===1?' single':'')+'">'+panels.join('')+'</div>'+
-    '<section class="panel tablepanel"><div class="panelhead"><div><h3>Underlying records</h3><p>Preview of the current selection.</p></div>'+action('View all ↗','allRecords')+'</div>'+table(rows.slice(0,5))+'</section>';
+    '</div></div><div class="cards">'+metrics.map(([label,value,caption],i)=>'<button class="card" id="metric'+i+'"><span>'+html(label)+' <span aria-hidden="true">↗</span></span><strong>'+html(value)+'</strong><small>'+html(caption)+'</small></button>').join('')+'</div>';
+  panels.push(['performance-records','Underlying records',
+    '<section class="panel tablepanel"><div class="panelhead"><div><h3>Underlying records</h3><p>Preview of the current selection.</p></div>'+action('View all ↗','allRecords')+'</div>'+table(rows.slice(0,5))+'</section>']);
+  byId('dashboardPerformance').innerHTML = panels.map(([key,,body])=>tabPane('dashboard',key,body)).join('');
   listen('allRecords',()=>navigate('Explore records'));
   metrics.forEach(([label,,,match],i)=>listen('metric'+i,()=>drill(label,match)));
   times.forEach(([key],i)=>listen('month'+i,()=>drill(dateLabel(key),row=>dateMonth(row[dateField])===key)));
   groups.forEach(([label,,match],i)=>listen('group'+i,()=>drill(label,match)));
-  missingFields.forEach(({name,index},i)=>listen('qualityField'+i,()=>drill('Missing '+name,row=>blank(row[index]))));
+  bindMissing();
   listen('measure',e=>{measure=Number(e.target.value);render();byId('measure').focus();},'change');
   listen('dimension',e=>{dimension=Number(e.target.value);render();byId('dimension').focus();},'change');
   listen('dateField',e=>{assistantFilter=null;dateField=Number(e.target.value);windowSize='all';render();byId('dateField').focus();},'change');
   listen('period',e=>{assistantFilter=null;windowSize=e.target.value;render();byId('period').focus();},'change');
   listen('timeChart',e=>{timeChart=e.target.value;render();byId('timeChart').focus();},'change');
   listen('groupChart',e=>{groupChart=e.target.value;render();byId('groupChart').focus();},'change');
+  listen('fieldChart',e=>{fieldChart=e.target.value;byId('fieldCompletenessView').innerHTML=fieldBody();bindMissing();},'change');
   bindRows(rows.slice(0,5));
+  return panels.map(([key,label])=>[key,label]);
 }
 function chartTable(points,id) {
   return '<div class="scroll"><table><thead><tr><th scope="col">'+(id==='month'?'Month':'Group')+
@@ -303,11 +499,31 @@ function donutChart(groups) {
 }
 function table(rows) {
   if (!rows.length) return '<p class="empty">No matching records.</p>';
-  return '<div class="scroll"><table><thead><tr>'+dataset.columns.map(name=>'<th scope="col">'+html(name)+'</th>').join('')+
-    '</tr></thead><tbody>'+rows.map((row,i)=>'<tr>'+row.map((value,j)=>'<td>'+(j===0?'<button id="row'+i+'" aria-label="'+html('Open record '+(blank(value)?i+1:value))+'">'+html(blank(value)?'Open record':value)+'</button>':html(blank(value)?'—':dataset===demo&&j===5?dollars.format(value):value))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  const renderColumns=(indices,prefix)=>'<div class="scroll"><table><thead><tr>'+indices.map(j=>'<th scope="col">'+html(dataset.columns[j])+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.map((row,i)=>'<tr>'+indices.map(j=>{
+      const value=row[j];
+      return '<td>'+(j===0?'<button id="'+prefix+i+'" aria-label="'+html('Open record '+(blank(value)?i+1:value))+'">'+
+        html(blank(value)?'Open record':value)+'</button>':html(blank(value)?'—':dataset===demo&&j===5?dollars.format(value):value))+'</td>';
+    }).join('')+'</tr>').join('')+'</tbody></table></div>';
+  const full=renderColumns(dataset.columns.map((_,index)=>index),'row');
+  if (dataset.columns.length<=6) return full;
+  const bands=[];
+  for (let start=1;start<dataset.columns.length;start+=5) {
+    const end=Math.min(start+5,dataset.columns.length);
+    const indices=[0,...Array.from({length:end-start},(_,i)=>start+i)];
+    bands.push('<div class="table-band"><p class="subtle">First column and '+(end===start+1?'column '+end:'columns '+(start+1)+'–'+end)+'</p>'+
+      renderColumns(indices,'mobileRow'+start+'-')+'</div>');
+  }
+  return '<div'+(dataset.columns.length>20?' class="very-wide-table"':'')+'><div class="wide-table">'+full+
+    '</div><div class="narrow-tables">'+bands.join('')+'</div></div>';
 }
 function bindRows(rows) {
-  rows.forEach((row,i)=>listen('row'+i,()=>showRecord(row)));
+  rows.forEach((row,i)=>{
+    listen('row'+i,()=>showRecord(row));
+    if (dataset.columns.length>6) {
+      for (let start=1;start<dataset.columns.length;start+=5) listen('mobileRow'+start+'-'+i,()=>showRecord(row));
+    }
+  });
 }
 function showRecord(row) {
   byId('fields').innerHTML = dataset.columns.map((name,j)=>'<dt>'+html(name)+'</dt><dd>'+html(blank(row[j])?'—':row[j])+'</dd>').join('');
@@ -395,7 +611,7 @@ function renderOutcomeMapping(root,mapped) {
     byId('outcome-ruleFilter').focus();
   },'submit');
 }
-function ruleOutcomes() {
+function ruleOutcomes(initialView = selectedTabs.outcomes) {
   const derived = derivePopulation();
   const mapped = dataProfile.validOutcomeMapping(outcomeMapping,derived);
   const root = byId('dashboardOutcomes');
@@ -407,11 +623,19 @@ function ruleOutcomes() {
   const showGroup = outcomeMapping.group>=0, showParty = outcomeMapping.party>=0;
   const showScore = outcomeMapping.score>=0, showDate = outcomeMapping.date>=0;
   const showKey = outcomeMapping.ruleKey>=0;
+  const available=dataProfile.readOutcomes(dataset.rows,outcomeMapping,derived).results;
+  const hasGroups=showGroup && available.some(item=>item.group);
+  const hasDomains=showParty && available.some(item=>item.party);
+  const hasDates=showDate && available.some(item=>item.date);
+  const hasDistribution=available.some(item=>item.scoreValue!==null || item.rate!==null);
+  const defaultGrouping=hasGroups?'population':'rule';
   const headers = ['Rule',...(showKey?['Rule key']:[]),...(showDate?['Outcome date']:[]),...(showGroup?['Population name']:[]),
     ...(showParty?['Data domain / party type']:[]),derived?'Derived population':'Population','Valid','Invalid','Unclassified',
     ...(showScore?['Reported score']:[]),'Pass rate'];
-  const groupByChoices = [['population','Population'],['rule','Rule'],...(showParty?[['party','Data domain / party type']]:[]),
-    ...(showDate?[['date','Outcome date']]:[])];
+  const groupByChoices = [...(hasGroups?[['population','Population']]:[]),['rule','Rule'],...(hasDomains?[['party','Data domain / party type']]:[]),
+    ...(hasDates?[['date','Outcome date']]:[])];
+  if (!groupByChoices.some(([key])=>key===(outcomeFilters.breakdown||defaultGrouping))) delete outcomeFilters.breakdown;
+  const grouping=()=>outcomeFilters.breakdown||defaultGrouping;
   const orderChoices = [['invalid','Most invalid records'],['rate','Highest invalid rate'],
     ...(showScore?[['scoreLow','Lowest score'],['scoreHigh','Highest score']]:[]),
     ...(showDate?[['date','Newest outcome date']]:[])];
@@ -425,31 +649,60 @@ function ruleOutcomes() {
   const input = (key,label,type)=>'<label>'+label+'<input id="outcome-'+key+'" type="'+type+'"'+(type==='number'?' step="any"':'')+
     ' value="'+html(outcomeFilters[key]??'')+'"></label>';
   const tableHead = labels=>'<thead><tr>'+labels.map(label=>'<th scope="col">'+label+'</th>').join('')+'</tr></thead>';
+  const outcomeTabs=[['priority','Outcomes to investigate'],['ranking',hasGroups?'Failed rules by population':'Largest invalid counts by rule'],
+    ...(hasDistribution?[['distribution',outcomeScoreDistribution(available).title]]:[]),['breakdown','Outcome breakdown'],
+    ['results','Reported results'],...(hasDomains?[['domains','Failed rules by data domain']]:[])];
   root.insertAdjacentHTML('beforeend',
     (excluded.size?'<p class="notice">'+number.format(excluded.size)+(excluded.size===1?' source row excluded. ':' source rows excluded. ')+
       'A usable row has a rule name and nonnegative whole counts that fit its population. '+action('View excluded rows','excludedOutcomes')+'</p>':'')+
-    '<section class="panel profile-section" id="outcomeFilters"><h2 class="sectiontitle">Filter outcomes</h2>'+
+    '<div class="profile-stats outcome-stats" id="outcomeStats"></div>'+
+    '<details class="panel outcome-filters" id="outcomeFilters"'+
+    (Object.keys(outcomeFilters).some(key=>!['sort','breakdown'].includes(key))?' open':'')+
+    '><summary>Filter outcomes <span id="outcomeFilterCount"></span></summary>'+
     '<div class="profile-controls">'+choices('ruleFilter','Rule',rules)+
-    (showGroup?choices('groupFilter','Population',distinct('group')):'')+
-    (showParty?select('partyFilter','Data domain / party type',[['','All domain / party types'],...distinct('party')]):'')+
+    (hasGroups?choices('groupFilter','Population',distinct('group')):'')+
+    (hasDomains?select('partyFilter','Data domain / party type',[['','All domain / party types'],...distinct('party')]):'')+
     (showDate?input('from','From date','date')+input('to','To date','date'):'')+
     (showScore?input('minScore','Minimum score','number')+input('maxScore','Maximum score','number'):'')+
     '<label class="inline-check"><input id="outcome-failures" type="checkbox"'+(outcomeFilters.failures?' checked':'')+'> With invalid records</label>'+
-    action('Clear filters','clearOutcomeFilters')+'</div><p class="notice" id="outcomeFilterStatus" role="status"></p></section>'+
-    '<div class="profile-stats outcome-stats" id="outcomeStats"></div>'+
-    '<section class="panel profile-section" id="outcomeBreakdown"><div class="panelhead"><div><h2 class="sectiontitle">Outcome breakdown</h2>'+
+    action('Clear filters','clearOutcomeFilters')+'</div><p class="notice" id="outcomeFilterStatus" role="status"></p></details>'+
+    tabBar('outcomes',outcomeTabs)+'<div class="workspace-surface">'+
+    '<div class="outcome-chart-controls" id="outcomeGrouping" hidden>'+select('breakdown','Break down by',groupByChoices,defaultGrouping)+'</div>'+
+    '<div id="outcomeCharts">'+
+    tabPane('outcomes','priority','<section class="panel outcome-priority" id="outcomePriority"><div class="panelhead"><div>'+
+    '<h2 class="sectiontitle">Outcomes to investigate</h2>'+
+    '<p>Up to five individual outcomes with the largest invalid counts. Select an outcome to review its details.</p></div>'+
+    '<label class="chart-choice">Visualization <select id="outcomePriorityChart" aria-label="Investigation visualization">'+
+    options([['list','Summary bars'],['table','Data table']],outcomeCharts.priority)+'</select></label></div>'+
+    '<div id="outcomePriorities"></div></section>')+
+    tabPane('outcomes','ranking','<label class="chart-choice">Visualization <select id="outcomeRankingChart" aria-label="Failure ranking visualization">'+
+    options([['bar','Bar chart'],['table','Data table']],outcomeCharts.ranking)+'</select></label><div id="outcomeRankingView"></div>')+
+    (hasDistribution?tabPane('outcomes','distribution','<label class="chart-choice">Visualization <select id="outcomeDistributionChart" aria-label="Score distribution visualization">'+
+    options([['bar','Column chart'],['donut','Donut chart'],['table','Data table']],outcomeCharts.distribution)+'</select></label><div id="outcomeDistributionView"></div>'):'')+
+    tabPane('outcomes','breakdown','<section class="panel profile-section" id="outcomeBreakdown"><div class="panelhead"><div><h2 class="sectiontitle">Outcome breakdown</h2>'+
     '<p>A rule fails when an outcome has invalid records. Each rule is counted once per group and once overall.</p>'+
     '<p>Largest invalid count comes from a single outcome row. Rows without a population name are grouped by size.</p></div>'+
-    '<div class="profile-controls">'+select('breakdown','Break down by',groupByChoices,'population')+
-    action('Export breakdown ↓','exportPopulationSummary')+'</div></div><div id="outcomeCharts" class="outcome-visuals"></div>'+
-    '<div id="populationResults"></div></section>'+
-    '<div class="toolbar" id="outcomeDetails"><div><h2>Reported results</h2><p class="subtle">Scores are shown as supplied. Pass rate uses valid ÷ (valid + invalid).</p></div>'+
+    '<div class="profile-controls"><label>Visualization <select id="outcomeBreakdownChart" aria-label="Outcome breakdown visualization">'+
+    options([['table','Data table'],['bar','Bar chart']],outcomeCharts.breakdown)+'</select></label>'+action('Export breakdown ↓','exportPopulationSummary')+'</div></div>'+
+    '<div id="populationResults"></div></section>')+
+    (hasDomains?tabPane('outcomes','domains','<section class="panel profile-section" id="outcomeDomainView"><div class="panelhead"><div>'+
+    '<h2 class="sectiontitle">Failed rules by data domain</h2><p>Each rule is counted once within each domain. Select a domain to review its outcomes.</p></div>'+
+    '<label class="chart-choice">Visualization <select id="outcomeDomainChart" aria-label="Data domain visualization">'+
+    options([['table','Data table'],['bar','Bar chart']],outcomeCharts.domains)+'</select></label></div>'+
+    '<div id="outcomeDomains"></div></section>'):'')+
+    tabPane('outcomes','results','<section id="outcomeResultView"><div class="toolbar" id="outcomeDetails"><div><h2>Reported results</h2><p class="subtle">Scores are shown as supplied. Pass rate uses valid ÷ (valid + invalid).</p></div>'+
     '<div class="profile-controls">'+select('sort','Order by',orderChoices,'invalid')+
+    '<label>Visualization <select id="outcomeResultsChart" aria-label="Reported results visualization">'+
+    options([['table','Data table'],['bar','Invalid counts by outcome']],outcomeCharts.results)+'</select></label>'+
     action('Explore filtered rows ↗','exploreOutcomes')+action('Export results ↓','exportOutcomes')+'</div></div>'+
-    '<p class="notice" id="selectedPopulation" hidden></p><section class="panel" id="outcomeResults"></section>');
+    '<p class="notice" id="selectedPopulation" hidden></p><section class="panel" id="outcomeResults"></section></section>')+'</div></div>');
   listen('excludedOutcomes',()=>drill('Excluded rule outcomes',row=>excluded.has(row)));
 
-  let breakdown = [], buckets = [], filtered = [], selectedGroup = null, outcomePage = 0;
+  let breakdown = [], domains = [], buckets = [], filtered = [], priorities = [], selectedGroup = null, outcomePage = 0, activeView = initialView;
+  const showView = bindTabs('outcomes',outcomeTabs,initialView,next=>{
+    activeView=selectedTabs.outcomes=next;
+    byId('outcomeGrouping').hidden = next!=='ranking' && next!=='breakdown';
+  });
   const values = (item,display)=>{
     const formatCount = display ? value=>number.format(value) : value=>value;
     return [...(showKey?[item.ruleKey]:[]),...(showDate?[item.sourceDate]:[]),...(showGroup?[item.group]:[]),...(showParty?[item.party]:[]),
@@ -457,7 +710,7 @@ function ruleOutcomes() {
       item.rate===null?'':number.format(100*item.rate)+'%'];
   };
   const groupValues = group=>[outcomeGroupLabel(group),group.failed,group.rules,group.failedOutcomes,group.maxInvalid];
-  const groupHeaders = ()=>[groupByChoices.find(([id])=>id===(outcomeFilters.breakdown||'population'))[1],
+  const groupHeaders = ()=>[groupByChoices.find(([id])=>id===grouping())[1],
     'Failed rules','Distinct rules','Outcomes with invalid records','Largest invalid count'];
   const sortedResults = ()=>{
     const sort = outcomeFilters.sort || 'invalid';
@@ -477,7 +730,12 @@ function ruleOutcomes() {
     const table = '<div class="scroll"><table>'+tableHead(headers)+
       '<tbody>'+visible.map((item,index)=>'<tr><td><button id="outcomeRow'+index+'">'+html(item.rule)+'</button></td>'+
       values(item,true).map(value=>'<td>'+html(value===''?'—':value)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
-    byId('outcomeResults').innerHTML = (visible.length?table:'<p class="empty">No matching rule outcomes.</p>')+
+    const max=visible.reduce((largest,item)=>Math.max(largest,item.invalid),1);
+    const bars='<p class="subtle">Individual outcome counts; populations can overlap. Select an outcome for its source details.</p><div class="rank">'+
+      visible.map((item,index)=>'<button id="outcomeRow'+index+'"><span>'+html([item.rule,item.group,item.party,item.sourceDate].filter(Boolean).join(' · '))+
+        '</span><strong>'+number.format(item.invalid)+' invalid</strong><span class="track"><span style="width:'+(item.invalid/max*100)+
+        '%"></span></span></button>').join('')+'</div>';
+    byId('outcomeResults').innerHTML = (visible.length?(outcomeCharts.results==='bar'?bars:table):'<p class="empty">No matching rule outcomes.</p>')+
       '<div class="pager"><span class="subtle" role="status">'+(rows.length?(offset+1)+'–'+(offset+visible.length)+' of '+number.format(rows.length):'0 outcomes')+
       '</span><div><button class="btn" id="outcomePrev"'+(outcomePage===0?' disabled':'')+'>Previous</button> '+
       '<button class="btn" id="outcomeNext"'+(offset+limit>=rows.length?' disabled':'')+'>Next</button></div></div>';
@@ -494,31 +752,94 @@ function ruleOutcomes() {
     listen('clearPopulation',()=>{selectGroup(null);byId('outcome-sort').focus();});
     renderResults();
   };
+  const drawCharts=()=>{
+    const groupBy=grouping();
+    byId('outcomeRankingView').innerHTML=outcomeRankingChart(breakdown,groupBy,outcomeCharts.ranking);
+    if (hasDistribution) byId('outcomeDistributionView').innerHTML=outcomeScoreChart(outcomeScoreDistribution(filtered),outcomeCharts.distribution);
+  };
+  listen('outcomeResultsChart',event=>{outcomeCharts.results=event.target.value;renderResults();},'change');
+  listen('outcomeRankingChart',event=>{outcomeCharts.ranking=event.target.value;drawCharts();},'change');
+  listen('outcomeDistributionChart',event=>{outcomeCharts.distribution=event.target.value;drawCharts();},'change');
   const refresh = ()=>{
     const {from,to,minScore,maxScore} = outcomeFilters;
     const badDates = from && to && from>to;
     const badScores = minScore!==undefined && maxScore!==undefined && Number(minScore)>Number(maxScore);
+    const activeFilters=['ruleFilter','groupFilter','partyFilter','from','to','minScore','maxScore','failures']
+      .filter(key=>outcomeFilters[key]!==undefined && outcomeFilters[key]!==false).length;
+    byId('outcomeFilterCount').textContent=activeFilters?'· '+number.format(activeFilters)+' active':'';
     byId('outcomeFilterStatus').textContent = badDates?'Choose an end date on or after the start date.':
       badScores?'Choose a maximum score at or above the minimum.':'';
     filtered = badDates || badScores ? [] : filterOutcomeRows(results,outcomeFilters);
-    const summary = dataProfile.summarizeOutcomes(filtered,outcomeFilters.breakdown);
+    const summary = dataProfile.summarizeOutcomes(filtered,grouping());
     breakdown = summary.populations;
+    domains = showParty ? dataProfile.summarizeOutcomes(filtered,'party').populations : [];
     const distribution = outcomeScoreDistribution(filtered);
     buckets = distribution.buckets;
-    const groupBy = outcomeFilters.breakdown || 'population';
-    byId('outcomeCharts').innerHTML = outcomeRankingChart(breakdown,groupBy)+outcomeScoreChart(distribution);
+    const groupBy = grouping();
+    drawCharts();
+    byId('outcomes-tab-ranking').textContent = groupBy==='rule'?'Largest invalid counts by rule':
+      'Failed rules by '+groupByChoices.find(([id])=>id===groupBy)[1].toLowerCase();
+    if (hasDistribution) byId('outcomes-tab-distribution').textContent=distribution.title;
     const maxInvalid = filtered.reduce((max,item)=>Math.max(max,item.invalid),0);
     byId('outcomeStats').innerHTML = [['Failed rules',summary.failed],['Distinct rules',summary.rules],
       ['Matching outcomes',filtered.length],['Largest invalid count',filtered.length?maxInvalid:null]]
       .map(([label,value])=>'<div><strong>'+(value===null?'—':number.format(value))+'</strong><span>'+label+'</span></div>').join('');
-    byId('populationResults').innerHTML = breakdown.length ?
+    priorities = filtered.filter(item=>item.invalid>0).sort((a,b)=>b.invalid-a.invalid).slice(0,5);
+    drawDomains();
+    drawPriorities();
+    drawBreakdown();
+    byId('exportPopulationSummary').disabled = !breakdown.length;
+    selectGroup(null);
+  };
+  const drawDomains=()=>{
+    if (!hasDomains) return;
+    const max=domains.reduce((largest,group)=>Math.max(largest,group.failed),1);
+    byId('outcomeDomains').innerHTML = !showParty ? '<p class="empty">No data domain column mapped.</p>' : domains.length ?
+      outcomeCharts.domains==='bar'?'<div class="rank">'+domains.map((group,index)=>
+        '<button type="button" data-domain-index="'+index+'"><span>'+html(outcomeGroupLabel(group))+'</span><strong>'+
+        number.format(group.failed)+' failed rules</strong><span class="track"><span style="width:'+(group.failed/max*100)+
+        '%"></span></span></button>').join('')+'</div>':
+      '<div class="scroll"><table>'+tableHead(['Data domain / party type','Failed rules','Distinct rules'])+'<tbody>'+
+      domains.map((group,index)=>'<tr><td><button type="button" data-domain-index="'+index+'">'+html(outcomeGroupLabel(group))+
+        '</button></td><td>'+number.format(group.failed)+'</td><td>'+number.format(group.rules)+'</td></tr>').join('')+
+      '</tbody></table></div>' : '<p class="empty">No matching domains.</p>';
+  };
+  const drawPriorities=()=>{
+    byId('outcomePriorities').innerHTML = priorities.length ? outcomeCharts.priority==='table' ?
+      '<div class="scroll"><table>'+tableHead(['Rule','Population / domain','Population','Invalid','Reported score / pass rate'])+'<tbody>'+
+      priorities.map((item,index)=>'<tr><td><button type="button" data-priority-index="'+index+'">'+html(item.rule+(item.ruleKey?' · '+item.ruleKey:''))+'</button></td><td>'+
+      html([item.group,item.party,item.sourceDate].filter(Boolean).join(' · ')||'Population not named')+'</td><td>'+number.format(item.population)+
+      '</td><td>'+number.format(item.invalid)+'</td><td>'+html(!blank(item.score)?item.score:item.rate===null?'—':number.format(item.rate*100)+'%')+
+      '</td></tr>').join('')+'</tbody></table></div>':'<div class="outcome-priority-list">'+
+      priorities.map((item,index)=>{
+        const scope=[item.group,item.party,item.sourceDate].filter(Boolean).join(' · ');
+        const score=!blank(item.score)?'Reported score '+item.score:
+          item.rate===null?'Pass rate unavailable':'Pass rate '+number.format(item.rate*100)+'%';
+        return '<button type="button" class="outcome-priority-row" data-priority-index="'+index+'">'+
+          '<span class="outcome-priority-rank">'+String(index+1).padStart(2,'0')+'</span>'+
+          '<span class="outcome-priority-name"><strong>'+html(item.rule+(item.ruleKey?' · '+item.ruleKey:''))+'</strong><small>'+
+          html(scope||'Population not named')+'</small></span><span class="outcome-priority-population"><strong>'+
+          number.format(item.population)+'</strong><small>Population</small></span>'+
+          '<span class="outcome-priority-count"><strong>'+number.format(item.invalid)+'</strong><small>Invalid records</small>'+
+          '<span class="outcome-priority-track" aria-hidden="true"><span style="width:'+(item.invalid/priorities[0].invalid*100)+'%"></span></span></span>'+
+          '<span class="outcome-priority-score">'+html(score)+'</span><span aria-hidden="true">↗</span></button>';
+      }).join('')+'</div>':'<p class="empty">No outcomes with invalid records in the current selection.</p>';
+  };
+  const drawBreakdown=()=>{
+    const max=breakdown.reduce((largest,group)=>Math.max(largest,group.failed),1);
+    byId('populationResults').innerHTML = breakdown.length ? outcomeCharts.breakdown==='bar' ?
+      '<p class="subtle">Distinct failed rules within each group; groups can overlap.</p><div class="rank">'+breakdown.map((group,index)=>
+      '<button type="button" data-population="'+index+'"><span>'+html(outcomeGroupLabel(group))+'</span><strong>'+
+      number.format(group.failed)+' failed rules</strong><span class="track"><span style="width:'+(group.failed/max*100)+
+      '%"></span></span></button>').join('')+'</div>':
       '<div class="scroll population-summary"><table>'+tableHead(groupHeaders())+'<tbody>'+
       breakdown.map((item,index)=>'<tr><td><button type="button" data-population="'+index+'">'+html(outcomeGroupLabel(item))+
         '</button></td>'+groupValues(item).slice(1).map(value=>'<td>'+number.format(value)+'</td>').join('')+'</tr>').join('')+
       '</tbody></table></div>' : '<p class="empty">No matching groups.</p>';
-    byId('exportPopulationSummary').disabled = !breakdown.length;
-    selectGroup(null);
   };
+  listen('outcomePriorityChart',event=>{outcomeCharts.priority=event.target.value;drawPriorities();},'change');
+  listen('outcomeBreakdownChart',event=>{outcomeCharts.breakdown=event.target.value;drawBreakdown();},'change');
+  listen('outcomeDomainChart',event=>{outcomeCharts.domains=event.target.value;drawDomains();},'change');
   const filterKeys = ['ruleFilter','groupFilter','partyFilter','from','to','minScore','maxScore','failures'];
   for (const key of [...filterKeys,'breakdown','sort']) {
     listen('outcome-'+key,event=>{
@@ -531,7 +852,8 @@ function ruleOutcomes() {
   }
   listen('clearOutcomeFilters',()=>{
     for (const key of filterKeys) delete outcomeFilters[key];
-    ruleOutcomes();
+    ruleOutcomes(activeView);
+    byId('outcomeFilters').open=true;
     byId('outcome-ruleFilter').focus();
   });
   listen('exportOutcomes',()=>download(sortedResults().map(item=>[item.rule,...values(item,false)]),headers,'relatovue-executed-rule-outcomes.csv'));
@@ -544,19 +866,39 @@ function ruleOutcomes() {
     const button = event.target.closest('button[data-population]');
     if (button) {
       selectGroup(breakdown[Number(button.dataset.population)]);
+      showView('results');
       byId('outcome-sort').focus();
     }
+  });
+  listen('outcomeDomains',event=>{
+    const button = event.target.closest('button[data-domain-index]');
+    if (!button) return;
+    selectGroup(domains[Number(button.dataset.domainIndex)]);
+    showView('results');
+    byId('outcome-sort').focus();
+  });
+  listen('outcomePriorities',event=>{
+    const button = event.target.closest('button[data-priority-index]');
+    if (!button) return;
+    const item = priorities[Number(button.dataset.priorityIndex)];
+    if (!item) return;
+    const label=[item.rule,item.group,item.party,item.sourceDate].filter(Boolean).join(' · ');
+    selectGroup({label,outcomes:[item]});
+    showView('results');
+    byId('outcome-sort').focus();
+    byId('outcomeDetails')?.scrollIntoView({block:'start'});
   });
   listen('outcomeCharts',event=>{
     const button = event.target.closest('button[data-group-index], button[data-bucket-index]');
     if (!button) return;
     const {groupIndex,bucketIndex} = button.dataset;
     selectGroup(groupIndex===undefined ? buckets[Number(bucketIndex)] : breakdown[Number(groupIndex)]);
+    showView('results');
     byId('outcome-sort').focus();
   });
   refresh();
 }
-function outcomeRankingChart(groups, groupBy) {
+function outcomeRankingChart(groups, groupBy, chart='bar') {
   const byRule = groupBy==='rule';
   const metric = byRule ? 'maxInvalid' : 'failed';
   const title = byRule ? 'Largest invalid counts by rule' : {
@@ -565,6 +907,11 @@ function outcomeRankingChart(groups, groupBy) {
   const visible = groups.slice(0,6).filter(group=>group[metric]>0);
   const leading = visible.length>1 && visible[0][metric]>visible[1][metric];
   const detail = byRule ? 'Largest count in a single reported outcome.' : 'Distinct failed rules within each group.';
+  if (chart==='table' && visible.length) return '<section class="outcome-visual"><h3>'+title+'</h3><p>'+detail+'</p>'+
+    '<div class="scroll"><table><thead><tr><th scope="col">Group</th><th scope="col">'+
+    (byRule?'Largest invalid count':'Failed rules')+'</th></tr></thead><tbody>'+visible.map((group,index)=>
+      '<tr><td><button type="button" data-group-index="'+index+'">'+html(outcomeGroupLabel(group))+'</button></td><td>'+
+      number.format(group[metric])+'</td></tr>').join('')+'</tbody></table></div></section>';
   return '<section class="outcome-visual"><h3>'+title+'</h3><p>'+detail+'</p>'+
     (visible.length?'<div class="outcome-ranking">'+visible.map((group,index)=>{
       const value = number.format(group[metric]);
@@ -600,11 +947,30 @@ function outcomeScoreDistribution(results) {
   }
   return {title,buckets,count:entries.length,min:formatScore(min),max:formatScore(max)};
 }
-function outcomeScoreChart({title,buckets,count,min,max}) {
+function outcomeScoreChart({title,buckets,count,min,max},chart='bar') {
   const header = '<section class="outcome-visual"><h3>'+title+'</h3>';
   if (!count) return header+'<p class="empty">No scores or assessed outcomes in this selection.</p></section>';
+  const description='<p>'+number.format(count)+(count===1?' outcome':' outcomes')+' · '+html(min===max?min:min+' to '+max)+'</p>';
+  if (chart==='table') return header+description+'<div class="scroll"><table><thead><tr><th scope="col">Score range</th>'+
+    '<th scope="col">Outcomes</th></tr></thead><tbody>'+buckets.map((bucket,index)=>
+    '<tr><td>'+(bucket.outcomes.length?'<button type="button" data-bucket-index="'+index+'">'+html(bucket.label)+'</button>':html(bucket.label))+
+    '</td><td>'+number.format(bucket.outcomes.length)+'</td></tr>').join('')+'</tbody></table></div></section>';
+  if (chart==='donut') {
+    const colors=['#2C3696','#F36717','#F9B248','#8793DB','#6F78A9'];
+    let position=0;
+    const stops=buckets.map((bucket,index)=>{
+      const start=position;
+      position+=bucket.outcomes.length/count*100;
+      return colors[index]+' '+start+'% '+position+'%';
+    }).join(',');
+    return header+description+'<div class="donut-layout"><div class="donut" style="--slices:'+stops+
+      '" aria-hidden="true"><div><strong>'+number.format(count)+'</strong><span>Outcomes</span></div></div><div class="donut-key">'+
+      buckets.map((bucket,index)=>'<button type="button" data-bucket-index="'+index+'"'+(!bucket.outcomes.length?' disabled':'')+
+      '><span class="swatch" style="--swatch:'+colors[index]+'"></span><span>'+html(bucket.label)+'</span><strong>'+
+      number.format(bucket.outcomes.length)+'</strong></button>').join('')+'</div></div></section>';
+  }
   const largest = Math.max(...buckets.map(bucket=>bucket.outcomes.length));
-  return header+'<p>'+number.format(count)+(count===1?' outcome':' outcomes')+' · '+html(min===max?min:min+' to '+max)+'</p>'+
+  return header+description+
     '<div class="outcome-histogram" style="--bucket-count:'+buckets.length+'">'+buckets.map((bucket,index)=>{
       const count = bucket.outcomes.length;
       return '<button type="button" data-bucket-index="'+index+'"'+(count?'':' disabled')+' aria-label="'+
@@ -626,12 +992,15 @@ function profile(reportedOnly = false) {
   const rows = scopedRows();
   const report = reportedOnly ? dataProfile.evaluateReported(dataset.columns,rows) :
     dataProfile.evaluate(dataset.columns,rows,profileSettings);
+  const capabilities=reportedOnly ? dataProfile.evaluateReported(dataset.columns,dataset.rows) :
+    dataProfile.evaluate(dataset.columns,dataset.rows,profileSettings);
   const {fields,byDimension,reported,inferredKey} = report;
   const dims = dataProfile.dimensions;
   const allRules = Object.values(byDimension).flat();
   const bindings = [];
   const freshness = profileSettings.freshness;
-  const dateFields = fields.filter(field=>field.dateRange || field.index===freshness?.field);
+  const dateFields = fields.filter(field=>capabilities.fields.some(candidate=>candidate.index===field.index && candidate.dateRange) ||
+    field.index===freshness?.field);
   const suggestedDate = (dateFields.find(field=>/(?:updated|modified|refresh|ingest|loaded)/.test(field.key)) ?? dateFields[0])?.index;
   const controls = reported ? {} : {
     Accuracy:'<div class="profile-setup"><p>Choose a trusted reference file and map its join key and comparison field.</p>'+
@@ -670,6 +1039,16 @@ function profile(reportedOnly = false) {
         '<td>'+number.format(outcome.passed)+'</td><td>'+count(outcome,'failed',outcome.failure,'Failures')+'</td><td>'+
         count(outcome,'skipped',outcome.notAssessed,'Not assessed')+'</td><td>'+passRate(outcome)+'</td></tr>').join('')+'</tbody></table></div>';
   };
+  const ruleBars=(name,rules)=>{
+    const max=rules.reduce((largest,rule)=>Math.max(largest,rule.failed),1);
+    return '<p class="subtle">Failure counts are shown separately for each rule; units can differ.</p><div class="rank">'+rules.map(rule=>{
+      const id='ruleDetail'+bindings.length;
+      if (rule.failed) bindings.push([id,name+' · '+rule.name+' · Failures',rule.failure]);
+      return '<button type="button"'+(rule.failed?' id="'+id+'"':' disabled')+'><span>'+html(rule.name+' · '+rule.unit)+
+        '</span><strong>'+number.format(rule.failed)+'</strong><span class="track"><span style="width:'+(rule.failed/max*100)+'%"></span></span></button>';
+    }).join('')+'</div>';
+  };
+  const ruleView=(name,rules)=>profileCharts[name]==='bar'&&rules.length?ruleBars(name,rules):ruleTable(name,rules);
   const range = field=>{
     const values = field.type==='Date/time' ? field.dateRange : field.type==='Number' ? field.numericRange : null;
     if (!values) return '—';
@@ -680,29 +1059,68 @@ function profile(reportedOnly = false) {
     ['Rules with failures',allRules.filter(rule=>rule.failed).length]
   ];
   const description = reported ? 'Review the rule outcomes supplied by this source.' : 'Review field statistics and rule outcomes across six data quality dimensions.';
-  byId('dashboardProfile').innerHTML = '<div class="toolbar"><div><h2>'+(reportedOnly?'Reported checks':'Data profile')+
+  byId('dashboardProfileCommon').innerHTML = '<div class="toolbar"><div><h2>'+(reportedOnly?'Reported checks':'Data profile')+
     '</h2><p class="subtle">'+html(description)+'</p></div>'+action('Export rule outcomes ↓','exportProfile')+'</div>'+
     '<div class="profile-meta"><p>'+html(windowSize==='all'?'All loaded records.':'Current report date filter applies.')+' '+
     html(reported?'Pass rate excludes checks marked not assessed. Select a failed or not-assessed count to see the source result rows.':
       'Inferred rules are candidates for review. Pass rate excludes records that could not be assessed.')+'</p>'+
     (reported?.unmapped.size ? '<p>'+number.format(reported.unmapped.size)+' rows have an unmapped dimension or missing rule name. '+action('View rows','unmappedOutcomes')+'</p>':'')+
     (reported?.unrecognized.size ? '<p>'+number.format(reported.unrecognized.size)+' rows have an unrecognized status or invalid counts. '+action('View rows','invalidOutcomes')+'</p>':'')+'</div>'+
-    '<div class="profile-stats">'+stats.map(([label,value])=>'<div><strong>'+number.format(value)+'</strong><span>'+label+'</span></div>').join('')+'</div>'+
-    '<nav class="profile-nav" aria-label="Data quality dimensions">'+dims.map(([name])=>'<a href="#profile-'+name.toLowerCase()+'">'+name+'</a>').join('')+'</nav>'+
-    (reportedOnly?'':'<section class="panel profile-section"><h3 class="sectiontitle">Field profile</h3><div class="scroll"><table><thead><tr>'+
+    '<div class="profile-stats">'+stats.map(([label,value])=>'<div><strong>'+number.format(value)+'</strong><span>'+label+'</span></div>').join('')+'</div>';
+  const profileTabs = reportedOnly ? [] : [['profile-fields','Field profile']];
+  const fieldProfileBody=()=>fieldProfileChart==='bar' ?
+    '<p class="subtle">Missing counts are shown separately for each field; records can have more than one missing field.</p><div class="rank">'+
+    fields.map((field,index)=>{
+      const missing=rows.length-field.populated;
+      return '<button type="button"'+(missing?' id="profileField'+index+'"':' disabled')+'><span>'+html(field.name)+
+        '</span><strong>'+number.format(missing)+' missing</strong><span class="track"><span style="width:'+
+        (rows.length?missing/rows.length*100:0)+'%"></span></span></button>';
+    }).join('')+'</div>' :
+    '<div class="scroll"><table><thead><tr>'+
     '<th scope="col">Field</th><th scope="col">Observed type</th><th scope="col">Populated</th><th scope="col">Missing</th>'+
     '<th scope="col">Distinct populated values</th><th scope="col">Observed range</th></tr></thead><tbody>'+
     fields.map(field=>'<tr><td>'+html(field.name)+'</td><td>'+field.type+'</td><td>'+number.format(field.populated)+'</td><td>'+
       number.format(rows.length-field.populated)+'</td><td>'+number.format(field.distinct)+'</td><td>'+html(range(field))+'</td></tr>').join('')+
-    '</tbody></table></div></section>')+
-    dims.map(([name,description])=>{
+    '</tbody></table></div>';
+  const bindProfileFields=()=>fields.forEach((field,index)=>listen('profileField'+index,
+    ()=>drill('Missing '+field.name,row=>blank(row[field.index]))));
+  let panes = reportedOnly?'':tabPane('dashboard','profile-fields',
+    '<section class="panel profile-section"><div class="panelhead"><h3 class="sectiontitle">Field profile</h3>'+
+    '<label class="chart-choice">Visualization <select id="profileFieldsChart" aria-label="Field profile visualization">'+
+    options([['table','Data table'],['bar','Missing by field']],fieldProfileChart)+'</select></label></div>'+
+    '<div id="profileFieldsView">'+fieldProfileBody()+'</div></section>');
+  panes += dims.map(([name,description])=>{
       const rules = byDimension[name];
+      const configurable=!reportedOnly && (name==='Accuracy' || name==='Uniqueness' || name==='Timeliness' && dateFields.length>0);
+      if (!capabilities.byDimension[name].length && !configurable) return '';
       const failed = rules.filter(rule=>rule.failed).length;
-      return '<section class="panel profile-section" id="profile-'+name.toLowerCase()+'"><div class="panelhead"><div><h2 class="sectiontitle">'+name+
+      const key='profile-'+name.toLowerCase();
+      profileTabs.push([key,name]);
+      return tabPane('dashboard',key,'<section class="panel profile-section" id="'+key+'"><div class="panelhead"><div><h2 class="sectiontitle">'+name+
         '</h2><p>'+description+'</p></div><span class="rule-summary">'+(rules.length?rules.length+' rules · '+failed+' with failures':'Not assessed')+
-        '</span></div>'+ruleTable(name,rules)+(controls[name]||'')+'</section>';
+        '</span></div>'+(rules.length?'<label class="chart-choice">Visualization <select id="'+key+'-chart" aria-label="'+
+        html(name+' visualization')+'">'+options([['table','Data table'],['bar','Failures by rule']],profileCharts[name]||'table')+'</select></label>':'')+
+        '<div id="'+key+'-view">'+ruleView(name,rules)+'</div>'+(controls[name]||'')+'</section>');
     }).join('');
+  byId('dashboardProfile').innerHTML = panes;
   bindings.forEach(([id,label,match])=>listen(id,()=>drill(label,match)));
+  if (!reportedOnly) {
+    bindProfileFields();
+    listen('profileFieldsChart',event=>{
+      fieldProfileChart=event.target.value;
+      byId('profileFieldsView').innerHTML=fieldProfileBody();
+      bindProfileFields();
+    },'change');
+  }
+  dims.forEach(([name])=>{
+    const key='profile-'+name.toLowerCase(), rules=byDimension[name];
+    listen(key+'-chart',event=>{
+      profileCharts[name]=event.target.value;
+      const start=bindings.length;
+      byId(key+'-view').innerHTML=ruleView(name,rules);
+      bindings.slice(start).forEach(([id,label,match])=>listen(id,()=>drill(label,match)));
+    },'change');
+  });
   if (reported) {
     listen('unmappedOutcomes',()=>drill('Unmapped rule outcomes',row=>reported.unmapped.has(row)));
     listen('invalidOutcomes',()=>drill('Unrecognized rule outcomes',row=>reported.unrecognized.has(row)));
@@ -715,6 +1133,7 @@ function profile(reportedOnly = false) {
     download(results,headers,'relatovue-rule-outcomes.csv');
   });
   if (!reportedOnly) bindProfileControls();
+  return profileTabs;
 }
 function bindProfileControls() {
   const rerender = id=>{
@@ -806,7 +1225,7 @@ async function loadSource(name,read) {
     const next = await read();
     if (id !== requestId) return;
     applyData(next);
-    setStatus('Loaded '+name+' · '+number.format(next.rows.length)+' source rows.');
+    setStatus();
   } catch(error) {
     if (id === requestId) setStatus('Could not load '+name+'. '+error.message,true);
   }
@@ -824,16 +1243,17 @@ function reportMode() {
 function dashboard() {
   const mode = reportMode();
   const labels = {raw:'Raw records',outcomes:'Data quality outcomes',reported:'Reported checks',aggregate:'Aggregate data'};
-  const sectionLinks = mode==='raw' ? [['dashboardPerformance','Performance'],['dashboardProfile','Data profile']] :
-    mode==='outcomes' && dataProfile.validOutcomeMapping(outcomeMapping,derivePopulation()) ?
-      [['outcomeFilters','Outcome filters'],['outcomeBreakdown','Breakdown'],['outcomeDetails','Reported results']] :
-    mode==='reported' ? [['dashboardProfile','Reported checks']] : [];
-  byId('app').innerHTML = hero(dataset.source,dataset.name,labels[mode],action('Explore records ↗','heroExplore',true))+
-    '<div class="toolbar"><div><h2>Dataset overview</h2><p class="subtle">'+number.format(dataset.rows.length)+' source rows · '+
-    number.format(dataset.columns.length)+' columns</p></div><label>Data type <select id="datasetMode">'+
-    options([['auto','Auto · '+labels[detectedMode()]],...Object.entries(labels).filter(([key])=>key!=='reported')],datasetMode)+
-    '</select></label></div>'+
-    (sectionLinks.length?'<nav class="profile-nav" aria-label="Dashboard sections">'+sectionLinks.map(([id,label])=>'<a href="#'+id+'">'+label+'</a>').join('')+'</nav>':'')+
+  const modeSelect='<label>Data type <select id="datasetMode">'+
+    options([['auto','Auto · '+labels[detectedMode()]],...Object.entries(labels).filter(([key])=>key!=='reported')],datasetMode)+'</select></label>';
+  const heading=mode==='outcomes' ?
+    '<div class="outcome-heading"><div><h1>Data quality outcomes</h1><p>'+html(dataset.name)+' · '+
+      number.format(dataset.rows.length)+' source rows · '+number.format(dataset.columns.length)+' columns</p></div>'+
+      '<div class="outcome-heading-actions">'+modeSelect+action('Explore records ↗','heroExplore',true)+'</div></div>' :
+    hero(dataset.source,dataset.name,labels[mode],action('Explore records ↗','heroExplore',true))+
+      '<div class="toolbar"><div><h2>Dataset overview</h2><p class="subtle">'+number.format(dataset.rows.length)+' source rows · '+
+      number.format(dataset.columns.length)+' columns</p></div>'+modeSelect+'</div>';
+  byId('app').innerHTML = heading+
+    '<section id="dashboardGlobal"></section><section id="dashboardProfileCommon" hidden></section><div id="dashboardTabNavigation"></div>'+
     '<section id="dashboardPerformance"></section><section id="dashboardProfile"></section><section id="dashboardOutcomes"></section>';
   listen('heroExplore',()=>navigate('Explore records'));
   listen('datasetMode',event=>{
@@ -846,11 +1266,19 @@ function dashboard() {
     render();
     byId('datasetMode').focus();
   },'change');
-  if (mode==='raw') {
-    performance();
-    profile();
+  if (mode==='raw' || mode==='reported') {
+    const tabs=[...(mode==='raw'?performance():[]),...profile(mode==='reported')];
+    if (tabs.length) {
+      byId('dashboardTabNavigation').innerHTML=tabBar('dashboard',tabs);
+      activateDashboardTab=bindTabs('dashboard',tabs,selectedTabs[mode],key=>{
+        selectedTabs[mode]=key;
+        byId('dashboardProfileCommon').hidden=!key.startsWith('profile-');
+      });
+    } else {
+      byId('dashboardProfileCommon').hidden=false;
+      byId('dashboardTabNavigation').innerHTML='<p class="empty">No supported report sections are available. Review the unmapped or unrecognized result rows above.</p>';
+    }
   } else if (mode==='outcomes') ruleOutcomes();
-  else if (mode==='reported') profile(true);
   else {
     const rows=dataset.rows.slice(0,5);
     byId('dashboardPerformance').innerHTML='<section class="panel tablepanel"><div class="panelhead"><h3>Source preview</h3></div>'+table(rows)+'</section>';
@@ -870,6 +1298,14 @@ function customReportView() {
     const entries=widget.entries;
     const max=Math.max(1,...entries.map(({value})=>Math.abs(value)));
     const id=(entryIndex)=>'custom-'+index+'-'+entryIndex;
+    const dateDimension=schema.find(field=>field.name===widget.dimension && field.date);
+    const isDate=dateDimension && dataset.rows.every(row=>!blank(row[dateDimension.index]));
+    const canDonut=reportMode()==='raw' && ['sum','count'].includes(widget.aggregation) && !widget.truncated &&
+      entries.length && entries.every(entry=>entry.value>=0) && entries.some(entry=>entry.value>0);
+    const choices=[...(widget.dimension?[['bar','Bar chart'],['column','Column chart']]:[]),
+      ...(isDate && entries.every(entry=>entry.label!=='(Missing)')?[['line','Trend line']]:[]),
+      ...(canDonut?[['donut','Donut chart']]:[]),['table','Data table']];
+    if (!choices.some(([key])=>key===widget.chart)) choices.unshift([widget.chart,'Current visualization']);
     let chart='';
     if(widget.chart==='table'){
       chart='<div class="scroll"><table><thead><tr><th scope="col">'+html(widget.dimension||'Scope')+
@@ -913,17 +1349,31 @@ function customReportView() {
     }
     return '<section class="panel"><div class="panelhead"><div><h3>'+html(widget.title)+'</h3><p>'+
       html(widget.aggregation+' of '+valueLabel(widget)+(widget.dimension?' grouped by '+widget.dimension:''))+
-      '</p></div><button class="btn" id="remove-widget-'+index+'" aria-label="Remove '+html(widget.title)+'">Remove</button></div>'+
+      '</p></div><div class="profile-controls"><label>Visualization <select id="custom-chart-'+index+'" aria-label="'+
+      html('Visualization for '+widget.title)+'">'+options(choices,widget.chart)+'</select></label>'+
+      '<button class="btn" id="remove-widget-'+index+'" aria-label="Remove '+html(widget.title)+'">Remove</button></div></div>'+
       (widget.chart==='donut'&&!chart.includes('donut-layout')?'<p class="notice">Donut requires nonnegative totals; showing a bar chart instead.</p>':'')+
       chart+(widget.truncated?'<p class="subtle">Showing the top 25 of '+number.format(widget.totalGroups)+' groups.</p>':'')+'</section>';
   };
+  const tabs=customReport.widgets.map((widget,index)=>['widget-'+index,widget.title]);
   byId('app').innerHTML=hero(dataset.source,customReport.title,'Custom report generated from your question.',action('Back to dashboard','customBack',true))+
-    '<div class="grid">'+customReport.widgets.map(widgetMarkup).join('')+'</div>';
+    tabBar('custom',tabs)+customReport.widgets.map((widget,index)=>tabPane('custom','widget-'+index,widgetMarkup(widget,index))).join('');
+  bindTabs('custom',tabs,'widget-'+selectedTabs.custom,key=>{selectedTabs.custom=Number(key.slice(7));});
   listen('customBack',()=>navigate(back));
   customReport.widgets.forEach((widget,index)=>{
+    listen('custom-chart-'+index,event=>{
+      const chart=event.target.value;
+      const entries=chart==='line'?[...widget.entries].sort((a,b)=>a.label.localeCompare(b.label)):widget.entries;
+      customReport.widgets[index]={...widget,chart,entries};
+      previousAssistantPlan=customPlan(customReport);
+      render();
+      byId('custom-chart-'+index).focus();
+    },'change');
     listen('remove-widget-'+index,()=>{
+      if (selectedTabs.custom>index) selectedTabs.custom--;
       customReport.widgets=customReport.widgets.filter((_,item)=>item!==index);
       if(!customReport.widgets.length) customReport=null;
+      else selectedTabs.custom=Math.min(selectedTabs.custom,customReport.widgets.length-1);
       previousAssistantPlan=customReport?customPlan(customReport):null;
       render();
     });
@@ -932,6 +1382,7 @@ function customReportView() {
   });
 }
 function render() {
+  activateDashboardTab=null;
   const dashboardName=dataset?dashboardView():'Dashboard';
   if(dataset&&['Dashboard','Raw data dashboard','Data quality dashboard','Aggregate data dashboard'].includes(view)) view=dashboardName;
   const visible=dataset?[startPage,[dashboardName,'▥'],...(customReport?[['Custom report','✦']]:[]),explorePage]:[startPage];
@@ -1042,6 +1493,9 @@ function applyAssistantResult(result) {
     return 'Custom dashboard cleared.';
   }
   if (result.action==='customDashboard') {
+    const previous=customReport?.widgets[selectedTabs.custom];
+    const retained=previous ? result.widgets.findIndex(widget=>widgetIdentity(widget)===widgetIdentity(previous)) : -1;
+    selectedTabs.custom=retained>=0?retained:Math.min(selectedTabs.custom,result.widgets.length-1);
     customReport=result;
     previousAssistantPlan=customPlan(result);
     navigate('Custom report');
@@ -1354,12 +1808,13 @@ function captureWorkspace(previous) {
   }
   return settings;
 }
-function activateWorkspace(settings) {
+function activateWorkspace(settings,signedIn=true) {
   requestId++;
   assistantVersion++;
   referenceRequest++;
   dataset=null;
   workspaceDefaults=settings;
+  tabOrders={...(signedIn?settings.tabOrder||{}:guestTabOrders)};
   datasetMode='auto';
   outcomeFilters={};
   assistantFilter=null;
@@ -1382,6 +1837,9 @@ function activateWorkspace(settings) {
   navigate('Start');
 }
 if (typeof workspaceMenu!=='undefined') workspaceMenu.init({capture:captureWorkspace,activate:activateWorkspace,saved:settings=>{workspaceDefaults=settings;}});
+listen('retryTabSaves',()=>{
+  for (const {saver,scope,order} of tabSaveFailures.values()) saveTabOrder(saver,scope,order);
+});
 render();
 function refreshServerServices(){
 if(location.protocol!=='file:'){

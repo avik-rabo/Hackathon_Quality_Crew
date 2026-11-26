@@ -81,19 +81,93 @@
 #dashboardProfile:not(:empty){margin-top:24px}
 #dashboardOutcomes:not(:empty){margin-top:14px}
 #dashboardOutcomes summary{cursor:pointer;font-weight:700}
-#dashboardOutcomes .outcome-stats{margin-top:12px}
-.outcome-stats>div{border-top:3px solid #8E9BDD;background:linear-gradient(165deg,#F8F9FF,#FFFFFF 65%)}
-.outcome-stats>div:first-child,.outcome-stats>div:last-child{border-top-color:#F36717}
-.outcome-visuals{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
-.outcome-visual{min-width:0;border:1px solid var(--line);border-radius:10px;padding:15px;background:#FAFBFF}
-.outcome-visual h3{font-size:16px}
-.outcome-ranking{display:grid;gap:8px;margin-top:12px}
+.outcome-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.outcome-heading h1{font:700 22px/1.2 "DM Sans",system-ui,sans-serif;letter-spacing:0;margin:0 0 4px}
+.outcome-heading p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.outcome-heading-actions{display:flex;align-items:center;gap:10px}
+.outcome-heading-actions label,.outcome-chart-controls label{font-size:12px;color:var(--muted);font-weight:700}
+.outcome-heading-actions select,.outcome-chart-controls select{margin-left:6px}
+.workspace-tabs{display:flex;gap:2px;margin-top:14px;border-bottom:1px solid #C7CFEB;align-items:stretch}
+.workspace-tabs button{flex:1 1 0;min-width:0;padding:10px 8px;border:1px solid transparent;border-bottom:0;border-radius:7px 7px 0 0;color:var(--muted);font-size:12px;font-weight:700;line-height:1.35;white-space:normal;overflow-wrap:anywhere;text-align:center;cursor:grab;user-select:none}
+.workspace-tabs button:hover{background:#E9ECFF;color:var(--blue)}
+.workspace-tabs button[aria-selected=true]{background:white;border-color:#C7CFEB;color:var(--blue);box-shadow:inset 0 3px #F36717}
+.workspace-tabs button.dragging{opacity:.5;cursor:grabbing}
+.workspace-tabs button.drop-before{border-left:3px solid #F36717}
+.workspace-tabs button.drop-after{border-right:3px solid #F36717}
+@media(max-width:740px){.workspace-tabs{gap:0}.workspace-tabs button{padding:8px 1px;font-size:11px}}
+.workspace-pane,.workspace-surface{min-width:0;background:white;border:1px solid #C7CFEB;border-top:0;padding:18px}
+.workspace-surface .workspace-pane{border:0;padding:0}
+.workspace-pane .panel{border:0;border-radius:0;padding:0;box-shadow:none;background:transparent}
+.workspace-pane .profile-section,.workspace-pane .tablepanel{margin-top:0}
+.workspace-pane .outcome-visual{border:0;padding:0;background:transparent}
+.workspace-pane .chart{height:clamp(220px,40vh,440px)}
+.workspace-pane .plot{height:clamp(220px,40vh,440px)}
+.workspace-pane .outcome-histogram{height:clamp(220px,40vh,440px)}
+.workspace-pane .population-summary{max-height:min(65vh,700px)}
+.card>*{min-width:0;overflow-wrap:anywhere}
+.rank button{grid-template-columns:minmax(0,1fr) auto;min-width:0;overflow-wrap:anywhere}
+h1,h2,h3{overflow-wrap:anywhere}
+.chart-choice{display:inline-grid;gap:4px;max-width:100%;font-size:12px;font-weight:700}
+.chart-choice select{max-width:100%}
+.scroll{overflow-x:clip}
+table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
+th,td{padding-left:4px;padding-right:4px;overflow-wrap:anywhere}
+.narrow-tables{display:none}
+.very-wide-table .wide-table{display:none}
+.very-wide-table .narrow-tables{display:block}
+.table-band+.table-band{margin-top:14px}
+@media(max-width:740px){th,td{padding:5px 2px}.wide-table{display:none}.narrow-tables{display:block}}
+#dashboardProfile:not(:empty){margin-top:0}
+#dashboardOutcomes .outcome-stats{margin:0 0 10px}
+.outcome-stats>div{position:relative;gap:5px;min-height:76px;padding:12px 15px;border:1px solid var(--line);background:#fff;box-shadow:0 5px 18px #1D245A08}
+.outcome-stats>div:before{content:"";position:absolute;left:0;top:13px;width:3px;height:28px;border-radius:0 3px 3px 0;background:#8E9BDD}
+.outcome-stats>div:first-child:before,.outcome-stats>div:last-child:before{background:#F36717}
+.outcome-stats strong{font-size:29px}
+.outcome-filters{margin:0 0 10px;padding:10px 14px}
+.outcome-filters summary{color:var(--blue)}
+.outcome-filters summary span{color:var(--muted);font-size:12px}
+.outcome-filters[open] summary{margin-bottom:14px}
+.outcome-priority{padding:14px}
+.outcome-priority .sectiontitle{font:700 15px/1.3 "DM Sans",system-ui,sans-serif}
+.outcome-priority .panelhead{margin-bottom:9px}
+.outcome-priority .panelhead p{margin-top:4px;line-height:1.4}
+.outcome-priority-list{display:grid;gap:5px}
+.outcome-priority-row{width:100%;display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:3px 8px;align-items:start;text-align:left;border:1px solid #E9ECF8;border-radius:7px;padding:8px;background:#FAFBFF}
+.outcome-priority-row:hover,.outcome-priority-row:focus-visible{border-color:#8995DE;background:#F2F4FF}
+.outcome-priority-rank{grid-column:1;grid-row:1;color:#9B4518;font-size:11px;font-weight:700}
+.outcome-priority-name,.outcome-priority-population,.outcome-priority-count{display:grid;gap:4px;min-width:0}
+.outcome-priority-name{grid-column:2;grid-row:1}
+.outcome-priority-name strong{overflow-wrap:anywhere}
+.outcome-priority-row small{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
+.outcome-priority-population{grid-column:2;grid-row:2}
+.outcome-priority-count{grid-column:3;grid-row:1 / span 2;text-align:right}
+.outcome-priority-count small{white-space:nowrap}
+.outcome-priority-score{grid-column:2;grid-row:3}
+.outcome-priority-row>span:last-child{grid-column:3;grid-row:3;justify-self:end}
+.outcome-priority-count strong,.outcome-priority-population strong{font-variant-numeric:tabular-nums}
+.outcome-priority-count strong{color:#9B4518}
+.outcome-priority-track{height:4px;width:100%;border-radius:4px;background:#E9ECF8;overflow:hidden}
+.outcome-priority-track span{display:block;height:100%;border-radius:4px;background:#F36717}
+.outcome-priority-score{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+@media(min-width:741px){
+  .outcome-priority-row{grid-template-columns:28px minmax(0,1.8fr) minmax(85px,.5fr) minmax(100px,.55fr) minmax(110px,.65fr) 18px;gap:12px;align-items:center}
+  .outcome-priority-population{grid-column:3;grid-row:1}
+  .outcome-priority-count{grid-column:4;grid-row:1;text-align:left}
+  .outcome-priority-score{grid-column:5;grid-row:1}
+  .outcome-priority-row>span:last-child{grid-column:6;grid-row:1}
+}
+.outcome-chart-grid{min-width:0}
+.outcome-chart-controls{display:flex;justify-content:flex-end;margin-bottom:8px}
+.outcome-visuals{display:block}
+.outcome-visual{min-width:0;border:1px solid var(--line);border-radius:10px;padding:14px;background:linear-gradient(160deg,#FAFBFF,#fff)}
+.outcome-visual h3{font-size:15px}
+.outcome-ranking{display:grid;gap:6px;margin-top:10px}
 .outcome-rank{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 10px;text-align:left;padding:2px 0;overflow-wrap:anywhere}
 .outcome-rank strong{font-variant-numeric:tabular-nums}
 .outcome-rank .track span{background:#8E9BDD}
 .outcome-rank.leading .track span{background:#F36717}
 .outcome-rank:hover .track span,.outcome-rank:focus-visible .track span{background:var(--blue)}
-.outcome-histogram{height:155px;margin-top:12px;display:grid;grid-template-columns:repeat(var(--bucket-count),minmax(0,1fr));gap:6px}
+.outcome-histogram{height:220px;margin-top:18px;display:grid;grid-template-columns:repeat(var(--bucket-count),minmax(0,1fr));gap:6px}
 .outcome-histogram button{display:grid;grid-template-rows:minmax(0,1fr) auto;min-width:0;padding:0;gap:4px}
 .outcome-histogram button:disabled{cursor:default}
 .outcome-histogram-plot{position:relative;display:block;border-bottom:1px solid #C7CFEB;background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),#E9ECF8 calc(25% - 1px) 25%)}
@@ -101,12 +175,14 @@
 .outcome-histogram button:hover .outcome-histogram-plot>span,.outcome-histogram button:focus-visible .outcome-histogram-plot>span{background:var(--blue)}
 .outcome-histogram-plot strong{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);color:var(--ink);font-size:12px}
 .outcome-histogram-tick{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}
-@media(max-width:900px){.outcome-visuals{grid-template-columns:1fr}}
 .profile-controls .inline-check{display:flex;align-items:center;min-height:36px;gap:5px}
 .profile-controls .inline-check input{min-width:auto;accent-color:var(--blue)}
 #outcomeFilterStatus:empty,#outcomeStatus:empty{display:none}
 #dashboardPerformance,#dashboardProfile,#outcomeFilters,#outcomeBreakdown,#outcomeDetails{scroll-margin-top:14px}
-@media(max-width:740px){.profile-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.profile-controls label{max-width:100%}}
+@media(max-width:740px){.profile-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.profile-controls label{max-width:100%}
+  .outcome-heading,.outcome-heading-actions{align-items:flex-start;flex-wrap:wrap}
+  .workspace-pane,.workspace-surface{padding:12px}
+}
 
 .database-wizard{width:min(670px,94vw)}
 .wizard-body{padding:18px;display:grid;gap:10px}
@@ -140,6 +216,7 @@
 .chat-history .chat-user{background:#FFF0D9}
 .assistant form input{min-width:0;width:100%;flex-basis:100%}
 .sidefoot{padding-bottom:45px}
+@media(max-width:740px){.assistant,.assistant:not([open]){position:static;width:100%;box-shadow:none}.sidefoot{padding-bottom:7px}}
 
 .sidefoot{text-align:left;cursor:pointer}
 .sidefoot:hover{background:#F2F4FF}
@@ -166,7 +243,8 @@
 <button class="sidefoot" id="workspaceMenu" type="button" aria-haspopup="dialog"><span class="avatar" id="workspaceAvatar">RV</span><span><b id="workspaceUser">Guest</b><small id="workspaceName">Local workspace</small></span></button>
 </aside>
 <div><header class="top"><span>Workspace &nbsp; / &nbsp; <strong id="crumb"></strong></span><div class="top-actions"><span class="pill" id="badge"></span><button class="btn" id="replace" hidden>Change file</button></div></header>
-<main class="content"><p id="loadStatus" class="load-status" role="status" aria-live="polite"></p><div id="app"></div></main></div>
+<main class="content"><p id="loadStatus" class="load-status" role="status" aria-live="polite"></p>
+<div id="tabSaveNotice" class="notice" hidden><span id="tabSaveMessage" role="alert"></span> <button class="btn" id="retryTabSaves" type="button">Retry saving tab order</button></div><div id="app"></div></main></div>
 </div>
 <dialog id="detail"><div class="dialoghead"><h2 class="sectiontitle">Record details</h2><form method="dialog"><button class="btn" aria-label="Close record details">×</button></form></div><dl id="fields"></dl></dialog>
 <dialog class="database-wizard" id="databaseWizard" aria-labelledby="databaseWizardTitle">

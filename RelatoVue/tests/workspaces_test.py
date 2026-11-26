@@ -67,6 +67,27 @@ class WorkspaceTests(unittest.TestCase):
         }}, session)
         self.assertEqual(result["workspaces"][0]["settings"], {"outcomeFields": fields})
 
+    def test_tab_order_updates_only_the_selected_owned_workspace(self):
+        alice, session = self.register("alice")
+        bob, bob_session = self.register("bob")
+        workspace_id = alice["workspaces"][0]["id"]
+        workspaces.handle("save", {"id": workspace_id, "settings": {"measure": "Revenue"}}, session)
+        order = ["results", "priority", "domains"]
+        result, _ = workspaces.handle("tab-order", {
+            "id": workspace_id, "scope": "outcomes", "order": order,
+        }, session)
+        self.assertEqual(result["workspaces"][0]["settings"], {
+            "measure": "Revenue", "tabOrder": {"outcomes": order},
+        })
+        with self.assertRaises(workspaces.WorkspaceError):
+            workspaces.handle("tab-order", {"id": workspace_id, "scope": "outcomes", "order": order}, bob_session)
+        for invalid in (["priority", "priority"], ["x" * 1501], [[]]):
+            with self.subTest(order=invalid), self.assertRaises(workspaces.WorkspaceError):
+                workspaces.handle("tab-order", {"id": workspace_id, "scope": "outcomes", "order": invalid}, session)
+        with self.assertRaises(workspaces.WorkspaceError):
+            workspaces.handle("tab-order", {"id": workspace_id, "scope": "other", "order": order}, session)
+        self.assertEqual(workspaces.handle("list", {}, session)[0]["workspaces"][0]["settings"]["tabOrder"]["outcomes"], order)
+
 
 if __name__ == "__main__":
     unittest.main()

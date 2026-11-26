@@ -89,6 +89,15 @@ class SecurityTests(unittest.TestCase):
             self.write_policy();run.return_value={'schemas':[]}
             self.assertEqual(self.request('/api/database/schemas',self.cookie,{'connection':connection})[0],200)
 
+    def test_tab_order_endpoint_requires_authentication_and_origin(self):
+        account = workspaces.handle("list", {}, self.cookie)[0]
+        payload = {"id": account["workspaces"][0]["id"], "scope": "outcomes", "order": ["results", "priority"]}
+        self.assertEqual(self.request("/api/workspaces/tab-order", body=payload)[0], 401)
+        self.assertEqual(self.request("/api/workspaces/tab-order", self.cookie, payload, False)[0], 403)
+        status, result = self.request("/api/workspaces/tab-order", self.cookie, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["workspaces"][0]["settings"]["tabOrder"]["outcomes"], payload["order"])
+
     def test_ai_policy_and_plan(self):
         with patch.object(server.assistant_providers,'provider',return_value='openai'), patch.object(server.copilot,'enabled',return_value=False), patch.object(server.assistant_providers,'get_plan',return_value={'action':'explain'}) as model:
             self.assertEqual(self.request('/api/assistant/plan',body={'question':'hi'})[0],401)
